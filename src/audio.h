@@ -54,6 +54,13 @@ int  audio_chime_level();
 // wedged task cannot hang the caller.
 void audio_release_pcm(const uint8_t *pcm);
 
+// WHAT THE SPEAKER PATH IS ACTUALLY DOING, because "a tick went missing" was not a question
+// the device could be asked. paCycles counts the amp being brought up: while a clock ticks
+// it should sit still, and it climbing once a second means the idle window is shorter than
+// the gap between ticks. pcmCut counts sounds abandoned because a newer one arrived, which
+// on a ticking clock means a piece is not finishing inside its own second.
+void audio_stats(uint32_t &paCycles, uint32_t &pcmCut);
+
 // Play raw PCM straight off the SD card, in pieces, without loading it first.
 //
 // This is what lets a chime be as long as somebody wants. Holding one in memory is what

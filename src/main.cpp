@@ -3513,9 +3513,19 @@ void setup() {
         // written and nothing looked, so the next field added breaks every reader in silence
         // -- including the readers diagnosing something else entirely, which is what makes a
         // truncated /health so expensive. So the length is tested below.
-        char b[1024];
+        // 1280, raised from 1024 when the speaker counters were added. The note above is
+        // about the GUARD, not the number: a reading off Zion's Orb on 2026-11-08 was 887
+        // bytes with a sixteen-character theme name, and a name can be forty-eight. Raise it
+        // when fields are added, and keep reading what snprintf says it needed.
+        char b[1280];
         float cFace = 0, cPlate = 0, cText = 0, cHands = 0;
         clockview::composeCost(cFace, cPlate, cText, cHands);
+        // THE SPEAKER PATH. pa_cycles standing still while the clock ticks is the whole
+        // point of 2.19.10; it climbing once a second means the amp is being torn down
+        // between ticks again. pcm_cut climbing means a piece is not finishing inside its
+        // own second and the one after it is cutting the tail off.
+        uint32_t paCycles = 0, pcmCut = 0;
+        audio_stats(paCycles, pcmCut);
         // The CADENCE of the sweeping hand, as measured between wakes rather than as the
         // timer intended them. Added with 2.16.72's fix because the four diagnoses that
         // preceded it were all argued from what the code said rather than from what the
@@ -3574,6 +3584,7 @@ void setup() {
                  "sweep_wakes\":%u,\"sweep_jitter_ms\":%u,\"sweep_jitter_max_ms\":%u,"
                  "\"sweep_early\":%u,\"sweep_late\":%u,\"sweep_dup\":%u,\"sweep_skip\":%u,"
                  "\"sweep_beat\":%d,\"sweep_frame_ms\":%d,"
+                 "\"pa_cycles\":%u,\"pcm_cut\":%u,"
                  "\"wifi_rssi\":%d,\"boot_reason\":\"%s\"}",
                  FW_VERSION, theme_select::activeSlug(), theme_style::themeLabel(),
                  (unsigned long)CUSTOM_WELD_HASH,
@@ -3605,6 +3616,7 @@ void setup() {
                  cad.wakes, cad.jitAvgMs, cad.jitMaxMs,
                  cad.early, cad.late, cad.dup, cad.skip,
                  cad.beat, (int)(cad.frameMs + 0.5f),
+                 (unsigned)paCycles, (unsigned)pcmCut,
                  (int)WiFi.RSSI(),
                  // Was three cases and "other", which reported a USB-triggered reset
                  // and a panic as the same word. diag_log.cpp owns the full mapping; use

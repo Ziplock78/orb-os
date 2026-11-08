@@ -73,6 +73,31 @@ static volatile uint32_t s_gen = 0;
 // before freeing; see audio_release_pcm().
 static const uint8_t *volatile s_playingPcm = nullptr;
 
+// THE AMP STAYS UP ACROSS A BURST. It used to come up for every single sound and go down
+// again ninety milliseconds later, which is right for a beep somebody hears twice an hour
+// and wrong for the clock's own tick.
+//
+// A tick is 0.96 s of audio inside a 1.000 s period. Eight milliseconds waiting for the amp,
+// about 896 ms handing the piece to the DMA (the write returns one DMA-depth early, 64 ms),
+// then the 90 ms wait before cutting the amp: 994 of the 1000 ms available. The six left
+// over is less than this task's own scheduling jitter -- it runs at priority 1, pinned to
+// core 0, which is the core the WiFi stack is on.
+//
+// And the cost landed on the worst sample in the piece. The first click sits at sample zero,
+// so its attack played into an amp that had been switched on eight milliseconds earlier,
+// while clicks two to five land hundreds of milliseconds later into a settled one. At one
+// click a second that is every click, identically, and reads as the clock's character. At
+// five a second it is one soft click in every five. Zion, hearing it: "It sounds like the
+// beginning is being dropped sometimes."
+//
+// So: up on demand, down only after real silence. A clock ticking once a second never lets
+// it go and pays the eight milliseconds once, at the first tick. The hiss the teardown was
+// protecting against is not a cost here -- while ticking, the amp was already live for 994
+// of every 1000 ms.
+static bool              s_paOn     = false;
+static volatile uint32_t s_paCycles = 0;   // times the amp has been brought up
+static volatile uint32_t s_pcmCut   = 0;   // times a sound was abandoned for a newer one
+
 // A file to stream, and whether what is playing right now must be allowed to finish. A chime
 // is SUSTAINED: it is the one sound on this device long enough that being cut off is a fault
 // rather than a mercy, and the alerts that would cut it fire on their own schedule.
@@ -206,6 +231,14 @@ static size_t gen_beep(int16_t *buf, size_t cap, float freq, int ms, float amp) 
 // by scaling each chunk into the existing tone scratch buffer before writing it. Assumes
 // the source is already at the playback format (16kHz/16-bit/stereo) — see
 // chime_westminster.h's comment for how it was prepared.
+// ABANDONING A SOUND, counted. Three call sites zeroed the DMA by hand and nothing anywhere
+// recorded that it had happened, so "a tick went missing" was not a question the device
+// could be asked. It is the same two lines; the difference is that it leaves a mark.
+static void cut_now() {
+    i2s_zero_dma_buffer(I2S_PORT);
+    ++s_pcmCut;
+}
+
 static void play_pcm(const uint8_t *data, size_t bytes) {
     if (!s_buf || !data || bytes < 2) return;
     const uint32_t myGen = s_gen;
@@ -216,7 +249,7 @@ static void play_pcm(const uint8_t *data, size_t bytes) {
     while (i < totalSamples) {
         // Something else asked to be played. Drop the rest of this one and clear what the DMA
         // is still holding, or the tail keeps sounding after the decision to stop it.
-        if (s_gen != myGen) { i2s_zero_dma_buffer(I2S_PORT); return; }
+        if (s_gen != myGen) { cut_now(); return; }
         size_t chunk = totalSamples - i;
         if (chunk > WRITE_CHUNK) chunk = WRITE_CHUNK;
         for (size_t k = 0; k < chunk; ++k) s_buf[k] = (int16_t)(src[i + k] * g);
@@ -230,7 +263,7 @@ static void play_pcm(const uint8_t *data, size_t bytes) {
 // the multi-part cues, which are the only ones long enough for it to matter.
 static bool superseded(uint32_t myGen) {
     if (s_gen == myGen) return false;
-    i2s_zero_dma_buffer(I2S_PORT);
+    cut_now();
     return true;
 }
 
@@ -252,7 +285,7 @@ static void play_file(const char *path, bool sustained) {
     const float g = (s_vol / 100.0f) * (sustained ? s_chimePct / 100.0f : 1.0f);
     s_sustained = sustained;
     for (;;) {
-        if (s_gen != myGen) { i2s_zero_dma_buffer(I2S_PORT); break; }
+        if (s_gen != myGen) { cut_now(); break; }
         const int got = f.read((uint8_t *)s_buf, WRITE_CHUNK * sizeof(int16_t));
         if (got < 2) break;
         const size_t n = (size_t)got / sizeof(int16_t);
@@ -265,6 +298,20 @@ static void play_file(const char *path, bool sustained) {
     theme_sd::unlock();
 }
 
+static void pa_up() {
+    if (s_paOn) return;                            // already live: no wait, and no thump
+    digitalWrite(PIN_AUDIO_PA, HIGH);
+    delay(8);                                      // only the FIRST sound of a burst pays this
+    s_paOn = true;
+    ++s_paCycles;
+}
+
+static void pa_down() {
+    if (!s_paOn) return;
+    digitalWrite(PIN_AUDIO_PA, LOW);               // saves power, kills hiss between bursts
+    s_paOn = false;
+}
+
 static void play_cue(int cue) {
     const uint32_t myGen = s_gen;
     // Preview (4) and self-test (2) both ignore mute — they're a deliberate "let me hear
@@ -272,8 +319,7 @@ static void play_cue(int cue) {
     if (!s_ok || !s_buf || (s_muted && cue != 2 && cue != 4 && cue != 7 && cue != 9) || s_vol <= 0) return;
     int16_t *buf = s_buf;
     const float amp = (s_vol / 100.0f) * 17000.0f;
-    digitalWrite(PIN_AUDIO_PA, HIGH);              // enable speaker amp
-    delay(8);                                      // let the amp power up
+    pa_up();                                       // enable speaker amp, if it is not already
     size_t bw;
     if (cue == 2) {                                // self-test: ~2 s continuous tone, PA held
         size_t ns = gen_beep(buf, S_BUF_LEN, 1000.0f, 480, amp);
@@ -314,13 +360,24 @@ static void play_cue(int cue) {
         size_t ns = gen_beep(buf, S_BUF_LEN, 880.0f, 160, amp);
         i2s_write(I2S_PORT, buf, ns * 2, &bw, portMAX_DELAY);
     }
-    delay(90);                                     // let the DMA clock the tail out before cutting the amp
-    digitalWrite(PIN_AUDIO_PA, LOW);               // mute amp between pings (saves power, kills hiss)
+    // The amp is NOT cut here any more. audio_task drops it once nothing has asked to be
+    // played for a while, which is both longer than the DMA takes to clock the tail out and
+    // longer than the gap between two ticks.
 }
+
+// How long the amp stays up with nothing to play. It has to clear two things: the DMA depth,
+// 64 ms, so a tail is never cut by the teardown; and the gap between two consecutive ticks,
+// which is about 104 ms, so a ticking clock holds the amp rather than cycling it every
+// second. 400 ms clears both several times over and still releases the amp promptly once the
+// room goes quiet.
+static const TickType_t PA_IDLE_TICKS = pdMS_TO_TICKS(400);
 
 static void audio_task(void *) {
     for (;;) {
-        if (xSemaphoreTake(s_sem, portMAX_DELAY) != pdTRUE) continue;
+        // Wait forever while the amp is down -- there is nothing to release. Wait with a
+        // deadline while it is up, and the deadline passing IS the silence.
+        const TickType_t wait = s_paOn ? PA_IDLE_TICKS : portMAX_DELAY;
+        if (xSemaphoreTake(s_sem, wait) != pdTRUE) { pa_down(); continue; }
         // Drain anything that arrived while the last one was playing. The semaphore is binary
         // so at most one is ever pending, and s_cue already holds the newest request, so
         // honouring that token would replay a sound whose turn has passed. One playback per
@@ -381,6 +438,10 @@ bool audio_present() { return s_ok; }
 // exposing a raw TaskHandle_t across the header and letting every caller learn FreeRTOS).
 uint32_t audio_stack_free_bytes() { return s_taskHandle ? uxTaskGetStackHighWaterMark(s_taskHandle) : 0; }
 static int clamp_pct(int p) { return p < 0 ? 0 : (p > 100 ? 100 : p); }
+void audio_stats(uint32_t &paCycles, uint32_t &pcmCut) {
+    paCycles = s_paCycles; pcmCut = s_pcmCut;
+}
+
 void audio_set_tick_level(int pct)  { s_tickPct  = clamp_pct(pct); }
 int  audio_tick_level()             { return s_tickPct; }
 void audio_set_chime_level(int pct) { s_chimePct = clamp_pct(pct); }
