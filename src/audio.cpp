@@ -191,7 +191,24 @@ static bool i2s_setup() {
     cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;       // stereo
     cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
     cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
-    cfg.dma_buf_count = 4;
+    // TWELVE BUFFERS, NOT FOUR, AND THE NUMBER IS THE SLACK THE TICK RUNS ON.
+    //
+    // play_pcm hands a tick's 15,360 frames over in 31 blocking writes and the DMA drains in
+    // real time, so the loop finishes one DMA-depth before the sound does. At 4 x 256 frames
+    // that depth is 64 ms, the loop takes 896 ms, and a tick arriving every 1000 ms leaves
+    // 104 ms of margin. Anything that holds core 0 longer than that -- a TLS handshake for
+    // the aircraft feed is the obvious one -- overruns it, and the piece gets abandoned.
+    //
+    // 2.19.11 moved this task to priority 10 so it stops queueing behind "adsb" at equal
+    // priority. Measured on Zion's Orb: pcm_cut fell from 0.10 to 0.033 a second. Three times
+    // better and still not nothing, because the WiFi stack sits at ~22 and preempts this
+    // whatever we do. The answer is not to climb higher, which would risk the network stack.
+    // It is to need the core back less urgently.
+    //
+    // 12 x 256 is 192 ms buffered: the loop finishes at 768 ms and the margin becomes 232 ms.
+    // The cost is 8 KB of internal RAM against 4 KB, and nothing else: a flush still clears
+    // the buffers just as promptly, so stopping a previewed chime is as sharp as it was.
+    cfg.dma_buf_count = 12;
     cfg.dma_buf_len = 256;
     cfg.use_apll = false;
     cfg.tx_desc_auto_clear = true;
@@ -234,8 +251,22 @@ static size_t gen_beep(int16_t *buf, size_t cap, float freq, int ms, float amp) 
 // ABANDONING A SOUND, counted. Three call sites zeroed the DMA by hand and nothing anywhere
 // recorded that it had happened, so "a tick went missing" was not a question the device
 // could be asked. It is the same two lines; the difference is that it leaves a mark.
+// Does whatever is replacing the current sound need silence before it starts?
+//
+// The picker does: turning the knob previews each chime as you pass it, and a preview that
+// arrives after you have moved on is not a preview of anything. An alert does. A theme's own
+// sound -- cue 6 and 7, which is the clock's tick and the winding ratchet -- does not. Those
+// repeat, and the one already in the DMA is the tail of the click before this one, so
+// throwing it away turns a late tick into a hole.
+static bool wants_silence_now() {
+    const int c = s_cue;
+    return c != 6 && c != 7;
+}
+
+// Counted either way, because the count is the measure of how often the write loop is losing
+// its race, and that is true whether or not the handover was audible.
 static void cut_now() {
-    i2s_zero_dma_buffer(I2S_PORT);
+    if (wants_silence_now()) i2s_zero_dma_buffer(I2S_PORT);
     ++s_pcmCut;
 }
 

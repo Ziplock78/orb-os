@@ -18,6 +18,13 @@ Rules for a section, all of them learned from what reads badly on that card:
 
 ---
 
+## 2.19.12
+
+- More room for the tick. The Orb now keeps about a fifth of a second of sound queued up for the speaker instead of a sixteenth, so a busy moment on the network cannot leave a gap in the ticking
+- And when a tick does arrive late, the one before it is allowed to finish rather than being cut off, which turns a stumble into something you cannot hear
+
+---
+
 ## 2.19.11
 
 - The last of the ticking glitch. The part of the Orb that feeds the speaker was queued behind the part that fetches aircraft, so roughly one tick in ten was cut off partway through while the radar was talking to the network. It now goes first. Found by Zion, who could hear it when nothing could see it
