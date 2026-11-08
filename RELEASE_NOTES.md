@@ -18,6 +18,13 @@ Rules for a section, all of them learned from what reads badly on that card:
 
 ---
 
+## 2.19.10
+
+- The tick sounds even now. The speaker was being switched off and on again between every single tick, and that swallowed the start of the first click in each second. With a clock ticking once a second nobody could tell; on a fast pocket watch it was obvious. Found by Zion
+- The Orb keeps count of how its speaker is faring, so a tick that goes missing is something it can be asked about rather than guessed at
+
+---
+
 ## 2.19.09
 
 - Nothing changes on your dial. This build carries the groundwork for a smoother second hand, switched off until it draws cleanly, and the tools the Orb now uses to check its own drawing against itself
