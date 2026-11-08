@@ -18,6 +18,12 @@ Rules for a section, all of them learned from what reads badly on that card:
 
 ---
 
+## 2.19.11
+
+- The last of the ticking glitch. The part of the Orb that feeds the speaker was queued behind the part that fetches aircraft, so roughly one tick in ten was cut off partway through while the radar was talking to the network. It now goes first. Found by Zion, who could hear it when nothing could see it
+
+---
+
 ## 2.19.10
 
 - The tick sounds even now. The speaker was being switched off and on again between every single tick, and that swallowed the start of the first click in each second. With a clock ticking once a second nobody could tell; on a fast pocket watch it was obvious. Found by Zion

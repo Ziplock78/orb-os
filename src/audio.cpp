@@ -426,7 +426,28 @@ bool audio_begin() {
     // several kilobytes of stack on its own. 2048 was not close, and the result was exactly
     // what a blown stack looks like from the outside: choosing a chime in Settings crashed the
     // Orb and rebooted it. Sized for the file work now, not for a sine wave.
-    xTaskCreatePinnedToCore(audio_task, "audio", 8192, nullptr, 1, &s_taskHandle, 0);  // I2S + SD reads -> core 0
+    // PRIORITY 10, NOT 1, and the number is the whole of 2.19.11.
+    //
+    // This task fed I2S at priority 1, which is the Arduino loop's priority and is also what
+    // "adsb" and "spycam_bg" run at -- both of them pinned to this same core 0. Equal
+    // priority means FreeRTOS round-robins rather than preempting, so when the ADS-B poll is
+    // in the middle of a TLS handshake and a few hundred aircraft of JSON, this task does not
+    // get the core back when the DMA frees a buffer. It waits its turn.
+    //
+    // That is survivable for a beep. It is not survivable for the tick, which has to hand
+    // over 15,360 frames in 31 blocking writes inside one second and has about 104 ms of
+    // slack to lose. Losing it does not take one long stall: 3.4 ms of extra latency per
+    // wake, averaged, is enough. Measured on Zion's Orb at 2.19.10 over a 20 s window:
+    // pcm_cut climbing 0.10 a second, so roughly one tick in ten was being abandoned
+    // mid-write with its queued tail thrown away. pa_cycles over the same window: 3 to 3,
+    // which is 2.19.10's amp fix holding exactly as intended.
+    //
+    // Ten is above everything this firmware starts and far below the WiFi stack at ~22, so
+    // nothing in the network path can be broken by it. It costs the other tasks almost
+    // nothing: per wake this one scales 500 frames into a scratch buffer, a few microseconds,
+    // and then blocks on the DMA again. A feeder that is blocked ~99% of the time is exactly
+    // the kind of task that should be able to preempt.
+    xTaskCreatePinnedToCore(audio_task, "audio", 8192, nullptr, 10, &s_taskHandle, 0);  // I2S + SD reads -> core 0
     s_ok = true;
     Serial.println("[audio] ES8311 ready");
     return true;
