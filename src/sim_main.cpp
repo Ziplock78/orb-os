@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "config.h"
+#include "burnin_orbit.h"   // the pixel orbit, shown in the window as on the glass
 #include "radar_view.h"
 #include "radar_sprite.h"   // radar_sprite_release() — Flight Tracker's onExit
 #include "roads_sd.h"       // roads_sd::set_root() — this desktop build's stand-in for the SD card
@@ -68,6 +69,9 @@ void host_set_brightness(int, bool) {}
 void host_update_bright(bool) {}       // the device forces full brightness under an update notice
 uint32_t host_get_idle_ms() { return 0; }
 void host_set_idle_ms(uint32_t) {}
+// The real orbit, minus NVS: Settings > Display > Pixel shift works the same as on the Orb.
+bool host_get_orbit() { return burnin::enabled(); }
+void host_set_orbit(bool on) { burnin::setEnabled(on); }
 void host_set_location(double lat, double lon) { sim_apply_home_location("", lat, lon); }
 
 namespace {
@@ -329,6 +333,86 @@ static void draw_text(int x, int y, const char *s, int sc, SDL_Color col) {
     }
 }
 
+// ---- burn-in orbit, as the glass shows it (interactive only) ----------------------------
+// The Orb moves the picture where pixels reach the panel (display.cpp write_block). The
+// simulator's equivalent is to show s_tex moved by the same offset, with black in the strip
+// the move uncovered and the far edge cut off, which is exactly what the panel shows. The
+// moved copy is rebuilt at the end of each frame (sdl_flush), never while a present is half
+// drawn, so presenting it is only a texture swap. Headless capture modes never start the
+// orbit, so their output is untouched.
+static int          s_orbitX = 0, s_orbitY = 0;
+static SDL_Texture *s_glassTex = NULL;   // s_tex as moved by the orbit
+
+static void sim_rebuild_glass() {
+    if (!s_orbitX && !s_orbitY) return;
+    if (!s_glassTex) {
+        s_glassTex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET,
+                                       SIM_W, SIM_H);
+        if (!s_glassTex) { printf("[orbit] no render-target texture: %s\n", SDL_GetError()); return; }
+    }
+    Uint8 r, g, b, a;
+    SDL_GetRenderDrawColor(s_ren, &r, &g, &b, &a);
+    SDL_Texture *prev = SDL_GetRenderTarget(s_ren);
+    SDL_SetRenderTarget(s_ren, s_glassTex);
+    SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 255);
+    SDL_RenderClear(s_ren);
+    SDL_Rect dst = { s_orbitX, s_orbitY, SIM_W, SIM_H };
+    SDL_RenderCopy(s_ren, s_tex, NULL, &dst);
+    SDL_SetRenderTarget(s_ren, prev);
+    SDL_SetRenderDrawColor(s_ren, r, g, b, a);
+}
+
+// What the glass shows: the frame itself, or its moved copy while the orbit is off centre.
+static SDL_Texture *sim_glass() { return ((s_orbitX || s_orbitY) && s_glassTex) ? s_glassTex : s_tex; }
+
+// SIM_ORBITSHOT=<prefix>: one lap of the orbit, saved at the panel's own 466x466 pixels (not
+// the window's, which is scaled and letterboxed). For each position NN it writes
+//   <prefix>-NN.bmp        what the glass shows: the frame moved by the orbit
+//   <prefix>-NN-frame.bmp  the same frame, unmoved
+// so the two can be compared pixel for pixel, then quits. With SIM_ORBIT_MS=300, ten seconds.
+static bool s_orbitShotDue  = false;
+static int  s_orbitShots    = 0;
+static bool s_orbitShotDone = false;   // the main loop stops when this goes true
+
+static void sim_save_texture(SDL_Texture *tex, const char *path) {
+    SDL_Texture *t = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET,
+                                       SIM_W, SIM_H);
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, SIM_W, SIM_H, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (t && surf) {
+        SDL_Texture *prev = SDL_GetRenderTarget(s_ren);
+        SDL_SetRenderTarget(s_ren, t);
+        SDL_RenderCopy(s_ren, tex, NULL, NULL);   // 1:1, no offset: exactly what tex holds
+        SDL_RenderReadPixels(s_ren, NULL, SDL_PIXELFORMAT_ARGB8888, surf->pixels, surf->pitch);
+        SDL_SetRenderTarget(s_ren, prev);
+        SDL_SaveBMP(surf, path);
+        printf("[sim] saved %s\n", path);
+    }
+    if (surf) SDL_FreeSurface(surf);
+    if (t) SDL_DestroyTexture(t);
+}
+
+static void sim_orbit_shot() {
+    const char *prefix = getenv("SIM_ORBITSHOT");
+    if (!prefix || !s_orbitShotDue || s_orbitShotDone) return;
+    s_orbitShotDue = false;
+    char path[300];
+    snprintf(path, sizeof(path), "%s-%02d.bmp", prefix, burnin::position() + 1);
+    sim_save_texture(sim_glass(), path);
+    snprintf(path, sizeof(path), "%s-%02d-frame.bmp", prefix, burnin::position() + 1);
+    sim_save_texture(s_tex, path);
+    if (++s_orbitShots >= burnin::kSteps) s_orbitShotDone = true;
+}
+
+static void sim_set_orbit(int ox, int oy) {
+    s_orbitShotDue = true;
+    s_orbitX = ox & ~1;   // even, as on the Orb
+    s_orbitY = oy & ~1;
+    printf("[orbit] (%+d,%+d) position %d/%d\n", s_orbitX, s_orbitY,
+           burnin::position() + 1, burnin::kSteps);
+    lv_obj_t *scr = lv_scr_act();
+    if (scr) lv_obj_invalidate(scr);   // the next flush rebuilds the moved copy and presents it
+}
+
 // LVGL -> SDL texture. Accumulate dirty areas; present here only in the bare
 // (non-composite) path — the composite path presents once per loop instead.
 static void sdl_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px) {
@@ -336,9 +420,10 @@ static void sdl_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
     const int h = area->y2 - area->y1 + 1;
     SDL_Rect r = { area->x1, area->y1, w, h };
     SDL_UpdateTexture(s_tex, &r, px, w * (int)sizeof(lv_color_t));
+    if (lv_disp_flush_is_last(drv)) { sim_rebuild_glass(); sim_orbit_shot(); }
     if (!g_composite && lv_disp_flush_is_last(drv)) {
         SDL_RenderClear(s_ren);
-        SDL_RenderCopy(s_ren, s_tex, NULL, NULL);
+        SDL_RenderCopy(s_ren, sim_glass(), NULL, NULL);
         SDL_RenderPresent(s_ren);
     }
     lv_disp_flush_ready(drv);
@@ -386,7 +471,7 @@ static void render_screen_circle() {
         verts[1 + i].tex_coord = { 0.5f + 0.5f * ca, 0.5f + 0.5f * sa };
     }
     for (int i = 0; i < N; ++i) { idx[i*3] = 0; idx[i*3+1] = 1 + i; idx[i*3+2] = 1 + ((i + 1) % N); }
-    SDL_RenderGeometry(s_ren, s_tex, verts, N + 1, idx, N * 3);
+    SDL_RenderGeometry(s_ren, sim_glass(), verts, N + 1, idx, N * 3);
 }
 
 static void render_buttons(Uint32 now) {
@@ -885,6 +970,16 @@ int main(int argc, char **argv) {
     disp_drv.hor_res  = SIM_W;
     disp_drv.ver_res  = SIM_H;
     lv_disp_drv_register(&disp_drv);
+
+    // Burn-in orbit, interactive window only. SIM_ORBIT_MS=1000 steps it every second instead
+    // of every three minutes, to watch the walk without waiting for it.
+    if (interactive) {
+        const char *orbitMs = getenv("SIM_ORBIT_MS");
+        const long  stepMs  = orbitMs ? atol(orbitMs) : 0;
+        burnin::begin(sim_set_orbit, stepMs > 0 ? (uint32_t)stepMs : (uint32_t)BURNIN_ORBIT_STEP_MS);
+        printf("[orbit] stepping every %lu ms\n",
+               (unsigned long)(stepMs > 0 ? stepMs : (long)BURNIN_ORBIT_STEP_MS));
+    }
 
     static lv_indev_drv_t indev_drv;
     lv_indev_drv_init(&indev_drv);
@@ -1791,6 +1886,7 @@ int main(int argc, char **argv) {
     const Uint32 start = last;
     bool run = true;
     while (run) {
+        if (s_orbitShotDone) { printf("[orbit] SIM_ORBITSHOT: one lap saved\n"); break; }
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) { run = false; break; }

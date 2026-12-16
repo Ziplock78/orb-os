@@ -4,6 +4,7 @@
 // DC1 rail, so it lights up without configuring the AXP2101 PMIC.
 // The actual UI is built by ui_boot_create() (shared with the native SDL sim).
 #include "display.h"
+#include "burnin_orbit.h"
 #include "config.h"
 #include "radar_view.h"
 #include "ui.h"
@@ -64,12 +65,46 @@ static int32_t    s_rotSinQ16 = 0;
 static lv_color_t *s_rotBuf = nullptr;       // PSRAM scratch for rotated output (see begin())
 static lv_color_t *s_frameBuf = nullptr;     // full logical framebuffer for arbitrary-angle sampling
 
-static void draw_block(int16_t x, int16_t y, lv_color_t *pixels, uint16_t w, uint16_t h) {
+// ---- burn-in orbit: every panel write goes through write_block() ------------------------
+// The whole picture is moved by (s_ox, s_oy) on its way to the glass, for the reasons in
+// burnin_orbit.h. The rule that makes it work everywhere: NOTHING in this file writes pixels
+// to the panel except write_block() and push_whole_frame(), and both apply the offset. The
+// staged push, the cardinal rotations and the arbitrary-angle path all end in write_block(),
+// so a screen cannot be drawn in the wrong place by forgetting the orbit, because no screen
+// knows it exists. A new write path that calls s_gfx/s_bus directly would break that: route
+// it through write_block() instead.
+//
+// Always even (setOrbit() enforces it), so the CO5300's 2 px window alignment survives the
+// move. See rounder_cb.
+static int s_ox = 0, s_oy = 0;
+
+// writePixels hands each pixel to the bus as a host-order uint16 and swaps it on the way,
+// which is right for LV_COLOR_16_SWAP 0. A pre-swapped LVGL buffer would need writeBytes.
 #if (LV_COLOR_16_SWAP != 0)
-    s_gfx->draw16bitBeRGBBitmap(x, y, (uint16_t *)pixels, w, h);
-#else
-    s_gfx->draw16bitRGBBitmap(x, y, (uint16_t *)pixels, w, h);
+#error "write_block() pushes with writePixels; LV_COLOR_16_SWAP != 0 needs writeBytes there"
 #endif
+
+// Write a w x h block whose rows are `stride` pixels apart, at LOGICAL (x, y): moved by the
+// orbit and cut to the panel. One address window, so the panel's GRAM pointer runs through
+// the rows as one transfer (the same thing Arduino_TFT::draw16bitRGBBitmap does on its
+// clipped path, with a stride of our choosing).
+static void write_block(int x, int y, const lv_color_t *pixels, int w, int h, int stride) {
+    burnin::Window win;
+    if (!burnin::place(x, y, w, h, s_ox, s_oy, SCREEN_W, SCREEN_H, win)) return;
+    const lv_color_t *src = pixels + (size_t)win.skipY * stride + win.skipX;
+    s_gfx->startWrite();
+    s_gfx->writeAddrWindow((int16_t)win.x, (int16_t)win.y, (uint16_t)win.w, (uint16_t)win.h);
+    if (stride == win.w) {
+        s_bus->writePixels((uint16_t *)src, (uint32_t)win.w * win.h);
+    } else {
+        for (int r = 0; r < win.h; ++r)
+            s_bus->writePixels((uint16_t *)(src + (size_t)r * stride), (uint32_t)win.w);
+    }
+    s_gfx->endWrite();
+}
+
+static void draw_block(int16_t x, int16_t y, lv_color_t *pixels, uint16_t w, uint16_t h) {
+    write_block(x, y, pixels, w, h, w);
 }
 
 // Render the physical bounding box affected by a logical dirty rectangle. Sampling
@@ -314,17 +349,13 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px) 
         }
         if (lv_disp_flush_is_last(drv)) {
             if (s_boxX2 >= s_boxX1 && s_boxY2 >= s_boxY1) {
-                const uint16_t bw = (uint16_t)(s_boxX2 - s_boxX1 + 1);
-                const uint16_t bh = (uint16_t)(s_boxY2 - s_boxY1 + 1);
-                s_pushedPx += (uint32_t)bw * bh;
+                const int bw = (int)(s_boxX2 - s_boxX1 + 1);
+                const int bh = (int)(s_boxY2 - s_boxY1 + 1);
+                s_pushedPx += (uint32_t)bw * (uint32_t)bh;
                 wait_for_te();
-                s_gfx->startWrite();
-                s_gfx->writeAddrWindow((int16_t)s_boxX1, (int16_t)s_boxY1, bw, bh);
-                for (uint16_t r = 0; r < bh; ++r) {
-                    s_bus->writePixels((uint16_t *)(s_frameBuf + (size_t)(s_boxY1 + r) * SCREEN_W + s_boxX1),
-                                       bw);
-                }
-                s_gfx->endWrite();
+                // Strided rows straight out of the framebuffer, through the orbit.
+                write_block(s_boxX1, s_boxY1, s_frameBuf + (size_t)s_boxY1 * SCREEN_W + s_boxX1,
+                            bw, bh, SCREEN_W);
             }
             s_boxX1 = 0; s_boxY1 = 0; s_boxX2 = -1; s_boxY2 = -1;
             s_frameCount++;
@@ -396,6 +427,46 @@ static void rounder_cb(lv_disp_drv_t *drv, lv_area_t *area) {
     area->y1 &= ~1;
     area->x2 |= 1;
     area->y2 |= 1;
+}
+
+// The orbit's move itself, on the staged path (rotation 0, the default). s_frameBuf already
+// holds the whole current frame there, so the move needs no LVGL repaint at all: push the
+// frame once at the new offset, with black in the strip the move uncovered, in ONE window
+// after vertical blanking. ~434 KB at the bus's ~9 MB/s is about 50 ms, once per step.
+// Every write after this goes through write_block() at the same offset.
+static void push_whole_frame(void) {
+    static uint16_t black[SCREEN_W];   // zero-initialised: RGB565 black, in internal RAM
+    wait_for_te();
+    s_gfx->startWrite();
+    s_gfx->writeAddrWindow(0, 0, SCREEN_W, SCREEN_H);
+    for (int py = 0; py < SCREEN_H; ++py) {
+        const int ly = py - s_oy;                        // the logical row this panel row shows
+        if (ly < 0 || ly >= SCREEN_H) { s_bus->writePixels(black, SCREEN_W); continue; }
+        uint16_t *row = (uint16_t *)(s_frameBuf + (size_t)ly * SCREEN_W);
+        if (s_ox > 0) {                                  // black on the left, row shifted right
+            s_bus->writePixels(black, (uint32_t)s_ox);
+            s_bus->writePixels(row, (uint32_t)(SCREEN_W - s_ox));
+        } else if (s_ox < 0) {                           // row shifted left, black on the right
+            s_bus->writePixels(row - s_ox, (uint32_t)(SCREEN_W + s_ox));
+            s_bus->writePixels(black, (uint32_t)(-s_ox));
+        } else {
+            s_bus->writePixels(row, SCREEN_W);
+        }
+    }
+    s_gfx->endWrite();
+    s_pushedPx += (uint32_t)SCREEN_W * SCREEN_H;
+}
+
+// The same move on the other paths (a rotated Orb, or stage=0). They keep no full frame to
+// re-push, so: black out the strip the move uncovered, which nothing will write again, and
+// have LVGL repaint the screen at the new offset.
+static void repaint_at_offset(void) {
+    if (s_ox > 0) s_gfx->fillRect(0, 0, s_ox, SCREEN_H, RGB565_BLACK);
+    if (s_ox < 0) s_gfx->fillRect(SCREEN_W + s_ox, 0, -s_ox, SCREEN_H, RGB565_BLACK);
+    if (s_oy > 0) s_gfx->fillRect(0, 0, SCREEN_W, s_oy, RGB565_BLACK);
+    if (s_oy < 0) s_gfx->fillRect(0, SCREEN_H + s_oy, SCREEN_W, -s_oy, RGB565_BLACK);
+    lv_obj_t *scr = lv_scr_act();
+    if (scr) lv_obj_invalidate(scr);
 }
 
 // Touch is deliberately not wired up. The Orb is knob-only: see the input model in
@@ -497,6 +568,10 @@ bool begin() {
     s_disp_drv.draw_buf = &s_draw_buf;
     lv_disp_drv_register(&s_disp_drv);
 
+    // Burn-in protection: walk the picture round its orbit from here on. Whether it is on
+    // was already read from NVS (main.cpp loadSettings), so this starts in the right state.
+    burnin::begin(setOrbit, BURNIN_ORBIT_STEP_MS);
+
     // No touch indev is registered. Knob only. See the note above touch_read_cb's
     // former home, further up this file.
 
@@ -541,6 +616,21 @@ void setRotation(uint16_t degrees) {
     if (scr) lv_obj_invalidate(scr);   // full repaint in the new orientation
 }
 uint16_t rotation() { return s_rot; }
+
+void setOrbit(int ox, int oy) {
+    ox &= ~1;   // even, always: see rounder_cb. (-3 & ~1 is -4, still even.)
+    oy &= ~1;
+    if (ox == s_ox && oy == s_oy) return;
+    s_ox = ox;
+    s_oy = oy;
+    if (!s_gfx) return;
+    const bool staged = s_stageFlush && s_rot == 0 && s_frameBuf;
+    if (staged) push_whole_frame();
+    else        repaint_at_offset();
+    if (!s_logQuiet)
+        Serial.printf("[orbit] (%+d,%+d) position %d/%d, %s\n", s_ox, s_oy,
+                      burnin::position() + 1, burnin::kSteps, staged ? "one push" : "repaint");
+}
 
 uint32_t inactiveMs() { return lv_disp_get_inactive_time(NULL); }
 void noteActivity() { lv_disp_trig_activity(NULL); }

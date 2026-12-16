@@ -24,6 +24,8 @@ extern int  host_get_brightness();
 extern void host_set_brightness(int v, bool save);
 extern uint32_t host_get_idle_ms();
 extern void     host_set_idle_ms(uint32_t ms);
+extern bool     host_get_orbit();             // pixel shift (burn-in orbit), main.cpp
+extern void     host_set_orbit(bool on);
 extern void host_set_location(double lat, double lon);              // saves + reboots
 extern void host_set_location_named(const char *name, double lat, double lon);  // + records in recents
 extern bool host_locate_current();                                 // IP-locate + set + reboot; false = failed, didn't reboot
@@ -109,7 +111,8 @@ namespace {
     // person whose themes come from Studio (Zion, 2026-09-14). The palettes themselves
     // stay compiled in as the fallback; only the control is gone. The main menu's Theme
     // entry, which switches between installed designs, is the real one.
-    enum { DSP_SCREEN = 0, DSP_BRIGHT, DSP_BACK, DSP_COUNT };
+    // DSP_SHIFT is the burn-in orbit (burnin_orbit.h): on by default, a press toggles it.
+    enum { DSP_SCREEN = 0, DSP_BRIGHT, DSP_SHIFT, DSP_BACK, DSP_COUNT };
     const uint32_t IDLE_MS[] = { 0, 28800000UL, 14400000UL, 7200000UL, 3600000UL, 1800000UL, 600000UL, 120000UL };
     const char *IDLE_LABELS[] = { "Always on", "8 hours", "4 hours", "2 hours", "1 hour", "30 min", "10 min", "2 min" };
     const int IDLE_N = (int)(sizeof(IDLE_MS) / sizeof(IDLE_MS[0]));
@@ -692,6 +695,7 @@ namespace {
         snprintf(b, sizeof(b), "Screen   %s", IDLE_LABELS[idle_index()]);
         lv_label_set_text(s_dspItems[DSP_SCREEN], b);
         lv_label_set_text(s_dspItems[DSP_BRIGHT], "Brightness");
+        lv_label_set_text(s_dspItems[DSP_SHIFT], host_get_orbit() ? "Pixel shift   On" : "Pixel shift   Off");
         lv_label_set_text(s_dspItems[DSP_BACK], "Back");
         wheel_layout(s_dspItems, DSP_COUNT, s_dspSel, s_dspHl);
     }
@@ -1488,6 +1492,9 @@ void settingsview::onPress() {
         } else if (s_dspSel == DSP_BRIGHT) {
             s_bri = host_get_brightness();
             show_page(MODE_BRIGHT);
+        } else if (s_dspSel == DSP_SHIFT) {             // toggle the burn-in orbit
+            host_set_orbit(!host_get_orbit());
+            refresh_display();
         } else {                                        // Back -> exit Settings to the app switcher
             app_shell::setCaptured(false);
             app_shell::openSwitcher();

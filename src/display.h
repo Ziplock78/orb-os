@@ -39,6 +39,10 @@ void noteActivity();
 void setRotation(uint16_t degrees);
 uint16_t rotation();
 
+// Burn-in protection: move the whole picture by (ox, oy) panel pixels, rounded down to even.
+// Called by the orbit's timer (burnin_orbit.h), not by screens; nothing else should need it.
+void setOrbit(int ox, int oy);
+
 } // namespace display
 
 uint32_t display_frames();   // total rendered frames (for FPS measurement)
