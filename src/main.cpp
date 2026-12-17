@@ -39,6 +39,7 @@
 #include "clock_wind.h"    // the clock's virtual mainspring, THEME_CAPS 37
 #include "wind_notice.h"   // ...and the panel that asks for it
 #include "theme_audio.h"   // sounds a theme brings with it: wind.pcm, chime.pcm
+#include "tick_synth.h"    // the device's own tick sounds
 #include "chime_library.h" // every chime on the device, from flash and from every theme
 #include "display.h"                  // M0: CO5300 + LVGL bring-up
 #include "lv_psram_alloc.h"           // [lvmem]: what the LVGL allocator holds, and where
@@ -702,6 +703,7 @@ static void loadSettings() {
     g_bigText          = p.getBool("bigtext", false);
     g_chimeIdx         = p.getInt("chimeIdx", 0);
     g_chimeQuarters    = p.getBool("chimeQtr", true);
+    tick_synth::set(p.getInt("tickSnd", 0));   // 0 = the theme's own, so nothing changes until chosen
     // What this place is CALLED. Every path that sets a location already learns a name:
     // the Settings search, a Studio setloc, and the IP lookup all hand one to
     // host_recents_add(). Until now it was thrown away the moment the position was saved,
@@ -1200,6 +1202,18 @@ void host_set_chime_volume(int v, bool save) {
     g_chimeVol = constrain(v, 0, 100);
     audio_set_chime_level(g_chimeVol);
     if (save) { Preferences p; p.begin("capsuleradar", false); p.putInt("chimeVol", g_chimeVol); p.end(); }
+}
+// The clock's tick sound. Cycles through the styles rather than opening a picker: it is six
+// short options and each one is heard the moment it is chosen, which is all a picker is for.
+const char *host_tick_sound_name() { return tick_synth::styleName(tick_synth::get()); }
+void host_tick_sound_next() {
+    const int next = (tick_synth::get() + 1) % tick_synth::STYLE_COUNT;
+    tick_synth::set(next);
+    Preferences p; p.begin("capsuleradar", false); p.putInt("tickSnd", next); p.end();
+    size_t n = 0;
+    // Ignores mute, like every preview, but rides the tick level: the point is to hear it as it
+    // will actually sound on the desk, and at the level it will be played.
+    if (const uint8_t *pcm = tick_synth::next(n)) audio_play_pcm(pcm, n, true, audio_tick_level() > 0 ? audio_tick_level() : 20);
 }
 bool host_sound_radar() { return g_soundRadar; }
 void host_sound_set_radar(bool on) {
