@@ -189,6 +189,10 @@ static bool s_simChimeQuarters = true;   // the simulator has no audio; this jus
 bool host_chime_quarters() { return s_simChimeQuarters; }
 bool host_chime_quarters_available() { return true; }
 void host_chime_set_quarters(bool on) { s_simChimeQuarters = on; }
+static int s_simTick = 0;
+static const char *SIM_TICK[] = { "Theme's own", "Wood", "Clockwork", "Tick-Tock", "Grandfather", "Quartz" };
+const char *host_tick_sound_name() { return SIM_TICK[s_simTick]; }
+void host_tick_sound_next() { s_simTick = (s_simTick + 1) % 6; }
 void host_wifi_scan_start() {}
 // A plausible scan, so --wifishot can photograph the network list with something in it.
 // Deliberately includes a name too long for the dial: truncation is a layout decision and a

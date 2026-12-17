@@ -8,6 +8,7 @@
 #include "clock_view.h"
 #include "display.h"      // orb_screen_covered(): do not redraw under a cover
 #include "theme_audio.h"  // the theme's tick bank
+#include "tick_synth.h"   // the device's own choice of tick, for themes that ship none (or when it is overridden)
 #ifdef ARDUINO
 #include "audio.h"
 #else
@@ -3080,7 +3081,12 @@ static void beat_cb(lv_timer_t * /*t*/) {
     if (showing && !wasShowing) s_faceShownMs = lv_tick_get();
     wasShowing = showing;
     if (!showing) return;
-    if (theme_audio::tickCount() <= 0) return;
+    // The device's chosen tick (Settings > Sound > Tick sound) wins over the theme's bank, for the
+    // reason the hourly chime is the device's: it is a sound somebody lives with all day. The
+    // default is "Theme's own", which leaves every existing theme exactly as it was, silent
+    // included.
+    const bool synthTick = tick_synth::isSynth(tick_synth::get());
+    if (!synthTick && theme_audio::tickCount() <= 0) return;
     // s_noTime READ, not refreshed. The drawing callback maintains it; calling time_for_face
     // again here would be a second clock read per wake for an answer that changes about never.
     if (s_noTime) return;
@@ -3098,7 +3104,8 @@ static void beat_cb(lv_timer_t * /*t*/) {
             level = (int)((float)level * (float)(age - TICK_QUIET_MS) / (float)TICK_FADE_MS);
         if (level > 0) {
             size_t n = 0;
-            if (const uint8_t *pcm = theme_audio::nextTick(n)) audio_play_pcm(pcm, n, false, level);
+            const uint8_t *pcm = synthTick ? tick_synth::next(n) : theme_audio::nextTick(n);
+            if (pcm) audio_play_pcm(pcm, n, false, level);
         }
     }
 

@@ -53,6 +53,8 @@ extern const char *host_chime_name(int idx);
 extern int  host_chime_index();
 extern void host_chime_set(int idx);
 extern void host_chime_preview(int idx);
+extern const char *host_tick_sound_name();
+extern void host_tick_sound_next();
 extern bool host_chime_quarters();
 extern bool host_chime_quarters_available();
 extern void host_chime_set_quarters(bool on);
@@ -195,7 +197,7 @@ namespace {
     #define WHEEL_FADE     (chrome().wheelFade)
 
     // --- sound submenu ---
-    enum { SND_RADAR = 0, SND_CHIME, SND_CHIME_SEL, SND_QUARTERS, SND_CHIME_VOL, SND_TICK_VOL, SND_VOLUME, SND_BACK, SND_COUNT };
+    enum { SND_RADAR = 0, SND_CHIME, SND_CHIME_SEL, SND_QUARTERS, SND_CHIME_VOL, SND_TICK_VOL, SND_TICK_SND, SND_VOLUME, SND_BACK, SND_COUNT };
     // Which level the one slider page is adjusting. Three sliders that look identical and
     // behave identically do not want three pages: the page is the control, and this is what
     // it is pointed at.
@@ -733,6 +735,8 @@ namespace {
         snprintf(b, sizeof(b), "Tick level   %s", tv ? "" : "OFF");
         if (tv) snprintf(b, sizeof(b), "Tick level   %d%%", tv);
         lv_label_set_text(s_sndItems[SND_TICK_VOL], b);
+        snprintf(b, sizeof(b), "Tick sound   %s", host_tick_sound_name());
+        lv_label_set_text(s_sndItems[SND_TICK_SND], b);
         snprintf(b, sizeof(b), "Volume   %d%%", host_get_volume());
         lv_label_set_text(s_sndItems[SND_VOLUME], b);
         lv_label_set_text(s_sndItems[SND_BACK], "Back");
@@ -1604,6 +1608,9 @@ void settingsview::onPress() {
         } else if (s_sndSel == SND_TICK_VOL) {
             s_volTarget = VOL_TICK; s_vol = host_tick_volume();
             show_page(MODE_VOLUME);
+        } else if (s_sndSel == SND_TICK_SND) {
+            host_tick_sound_next();                     // each press moves to the next and plays it
+            refresh_sound();
         } else if (s_sndSel == SND_VOLUME) {
             s_volTarget = VOL_MASTER; s_vol = host_get_volume();
             show_page(MODE_VOLUME);
