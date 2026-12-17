@@ -185,6 +185,10 @@ const char *host_chime_name(int) { return "Westminster"; }
 int  host_chime_index() { return 0; }
 void host_chime_set(int) {}
 void host_chime_preview(int) {}
+static bool s_simChimeQuarters = true;   // the simulator has no audio; this just lets Settings be exercised
+bool host_chime_quarters() { return s_simChimeQuarters; }
+bool host_chime_quarters_available() { return true; }
+void host_chime_set_quarters(bool on) { s_simChimeQuarters = on; }
 void host_wifi_scan_start() {}
 // A plausible scan, so --wifishot can photograph the network list with something in it.
 // Deliberately includes a name too long for the dial: truncation is a layout decision and a

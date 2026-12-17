@@ -115,6 +115,7 @@ static bool                  g_muted  = false;                       // mute ale
 static int                   g_chimeIdx = 0;                         // selected chime (Settings/NVS)
 static bool                  g_soundRadar = false;                   // on-device: radar pings on/off
 static bool                  g_soundChime = false;                   // on-device: top-of-hour clock chime
+static bool                  g_chimeQuarters = true;                 // quarter-hour chimes too (synthesised tunes only)
 static int                   g_alertMode = 2;                        // 0=off 1=emergencies 2=new+emergencies (web/NVS)
 static float                 g_proximityKm = 0.0f;                   // proximity alert radius, km (0=off) (web/NVS)
 static uint32_t              g_idleDimMs = IDLE_DIM_MS;              // dim after this idle time (0 = never)
@@ -700,6 +701,7 @@ static void loadSettings() {
     if (g_tz == "CET-1CEST,M3.5.0,M10.5.0/3") g_tz = TZ_STR;
     g_bigText          = p.getBool("bigtext", false);
     g_chimeIdx         = p.getInt("chimeIdx", 0);
+    g_chimeQuarters    = p.getBool("chimeQtr", true);
     // What this place is CALLED. Every path that sets a location already learns a name:
     // the Settings search, a Studio setloc, and the IP lookup all hand one to
     // host_recents_add(). Until now it was thrown away the moment the position was saved,
@@ -1209,7 +1211,21 @@ void host_sound_set_chime(bool on) {
     g_soundChime = on;
     Preferences p; p.begin("capsuleradar", false); p.putBool("sndChime", on); p.end();
 }
-void host_sound_preview_chime() { if (audio_present()) audio_play(AUDIO_CHIME); }
+void host_sound_preview_chime() {
+    if (!audio_present()) return;
+    // A synthesised tune previews as itself. The flash recording is what AUDIO_CHIME means, and
+    // playing it when somebody has picked Whittington would be a preview of the wrong clock.
+    if (chime_library::selectedIsQuarterChime()) chime_library::preview(chime_library::selected());
+    else audio_play(AUDIO_CHIME);
+}
+// Quarter-hour chimes. Only the synthesised tunes can do them, because a recording is one fixed
+// clip; with a recording selected this setting has nothing to act on, and Settings says so.
+bool host_chime_quarters() { return g_chimeQuarters; }
+bool host_chime_quarters_available() { return chime_library::selectedIsQuarterChime(); }
+void host_chime_set_quarters(bool on) {
+    g_chimeQuarters = on;
+    Preferences p; p.begin("capsuleradar", false); p.putBool("chimeQtr", on); p.end();
+}
 void host_sound_preview_beep()  { if (audio_present()) audio_play(AUDIO_NEW); }
 
 // The chime picker (Settings > Sound > Chime sound), now spanning every theme on the card as
@@ -3933,11 +3949,17 @@ void loop() {
             char date[20];
             strftime(date, sizeof(date), "%d %b %Y", &ti);   // e.g. "08 Jun 2026"
             ui_set_date(date);
-            // Top-of-hour clock chime (once per hour change; not at boot).
-            static int lastChimeHour = -1;
-            if (lastChimeHour < 0) lastChimeHour = ti.tm_hour;
-            else if (ti.tm_hour != lastChimeHour) {
-                lastChimeHour = ti.tm_hour;
+            // Clock chime: once per quarter-hour change, not at boot. `slot` counts quarters
+            // since midnight, so a change of slot is a quarter having struck and the low two
+            // bits say which: 0 is the top of the hour, 1/2/3 are :15 :30 :45. Quarters only
+            // sound for the synthesised tunes and only when the toggle is on; the hour is what
+            // this branch always did.
+            static int lastChimeSlot = -1;
+            const int slot = ti.tm_hour * 4 + ti.tm_min / 15;
+            if (lastChimeSlot < 0) lastChimeSlot = slot;
+            else if (slot != lastChimeSlot) {
+                lastChimeSlot = slot;
+                const int quarter = slot & 3;
                 // Whatever is selected in Settings, from flash or from any theme on the
                 // card. Not the worn theme's own chime: see the note on host_chime_count().
                 //
@@ -3953,7 +3975,10 @@ void loop() {
                 // A limitation, deliberately taken, rather than a lock hoping to be enough.
                 const bool onClock = !app_shell::browsing()
                                   && app_shell::index() == app_shell::APP_CLOCK;
-                if (g_soundChime && onClock && audio_present()) chime_library::playSelected();
+                const bool wanted = quarter == 0
+                    || (g_chimeQuarters && chime_library::selectedIsQuarterChime());
+                if (g_soundChime && onClock && wanted && audio_present())
+                    chime_library::playAt(ti.tm_hour, quarter);
             }
         }
         const bool wifiUp = (WiFi.status() == WL_CONNECTED);
