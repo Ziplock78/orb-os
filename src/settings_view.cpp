@@ -1,6 +1,7 @@
 #include "settings_view.h"
 #include "app_shell.h"
 #include "app_theme.h"
+#include "chime_synth.h"     // STYLE_COUNT: how many synthesised tunes the chime picker must have room for
 #include "theme_select.h"   // which Launch Kit design (of however many are installed on the SD card) is active
 #ifdef ARDUINO
 #include <Arduino.h>
@@ -52,6 +53,9 @@ extern const char *host_chime_name(int idx);
 extern int  host_chime_index();
 extern void host_chime_set(int idx);
 extern void host_chime_preview(int idx);
+extern bool host_chime_quarters();
+extern bool host_chime_quarters_available();
+extern void host_chime_set_quarters(bool on);
 extern void host_wifi_scan_start();
 extern int  host_wifi_scan_result(char names[][33], int8_t *rssi, bool *isOpen, int maxN);
 extern void host_wifi_connect(const char *ssid, const char *pass);
@@ -191,7 +195,7 @@ namespace {
     #define WHEEL_FADE     (chrome().wheelFade)
 
     // --- sound submenu ---
-    enum { SND_RADAR = 0, SND_CHIME, SND_CHIME_SEL, SND_CHIME_VOL, SND_TICK_VOL, SND_VOLUME, SND_BACK, SND_COUNT };
+    enum { SND_RADAR = 0, SND_CHIME, SND_CHIME_SEL, SND_QUARTERS, SND_CHIME_VOL, SND_TICK_VOL, SND_VOLUME, SND_BACK, SND_COUNT };
     // Which level the one slider page is adjusting. Three sliders that look identical and
     // behave identically do not want three pages: the page is the control, and this is what
     // it is pointed at.
@@ -207,7 +211,7 @@ namespace {
     // theme, which is theme_select::MAX_THEMES. It was 8, sized when the only source was
     // flash and only Westminster existed; the moment themes started carrying chimes, a card
     // with nine of them would have written "Back" past the end of s_chimeSelItems.
-    constexpr int CHIME_UI_MAX = theme_select::MAX_THEMES + 4;
+    constexpr int CHIME_UI_MAX = theme_select::MAX_THEMES + 4 + chime_synth::STYLE_COUNT;
 
     // --- location submenu ---
     enum { LM_CURRENT = 0, LM_SEARCH, LM_RECENT, LM_BACK, LM_COUNT };
@@ -712,6 +716,13 @@ namespace {
         lv_label_set_text(s_sndItems[SND_CHIME], b);
         snprintf(b, sizeof(b), "Audio: %s", host_chime_name(host_chime_index()));
         lv_label_set_text(s_sndItems[SND_CHIME_SEL], b);
+        // A recording is one clip and can only mark the hour, so say plainly that this does
+        // nothing for it rather than showing a switch that appears to be on and is not heard.
+        if (host_chime_quarters_available())
+            snprintf(b, sizeof(b), "Quarters   %s", host_chime_quarters() ? "ON" : "OFF");
+        else
+            snprintf(b, sizeof(b), "Quarters   n/a");
+        lv_label_set_text(s_sndItems[SND_QUARTERS], b);
         // OFF rather than 0%, because zero is a state and not a quantity: somebody scanning
         // this menu wants to know whether the clock ticks, not what number it ticks at.
         const int cv = host_chime_volume();
@@ -1580,6 +1591,13 @@ void settingsview::onPress() {
             s_chimeSel = host_chime_index();
             show_page(MODE_CHIME_SELECT);
             host_chime_preview(s_chimeSel);             // preview the current pick on entry
+        } else if (s_sndSel == SND_QUARTERS) {
+            if (host_chime_quarters_available()) {
+                const bool on = !host_chime_quarters();
+                host_chime_set_quarters(on);
+                refresh_sound();
+                if (on) host_sound_preview_chime();      // hear what a quarter sounds like
+            }
         } else if (s_sndSel == SND_CHIME_VOL) {
             s_volTarget = VOL_CHIME; s_vol = host_chime_volume();
             show_page(MODE_VOLUME);

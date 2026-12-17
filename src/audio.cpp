@@ -13,6 +13,7 @@
 #include "esp_heap_caps.h"
 #include <math.h>
 #include "chime_westminster.h"
+#include "chime_synth.h"
 #include <SD.h>
 #include "theme_sd.h"
 
@@ -79,6 +80,9 @@ static const uint8_t *volatile s_playingPcm = nullptr;
 static char s_filePath[96] = { 0 };
 static volatile bool s_sustained = false;
 static volatile int s_previewIdx = 0;   // cue 4 (preview) plays this one instead
+// The synthesised chime waiting to be played (cues 10 and 11). Set before the semaphore is
+// given, exactly as s_filePath and s_cue are.
+static volatile int s_synthStyle = 0, s_synthHour = 0, s_synthQuarter = 0;
 
 static void es_write(uint8_t reg, uint8_t val) {
     Wire.beginTransmission(ES8311_ADDR);
@@ -265,11 +269,37 @@ static void play_file(const char *path, bool sustained) {
     theme_sd::unlock();
 }
 
+// Render a synthesised chime straight into I2S in the same short pieces play_file uses, so an
+// hour that runs half a minute costs one 1000-sample buffer and an abort is noticed in about
+// 30 ms. Static because Player carries its event and voice tables, which is more than this
+// task's stack should be asked to hold.
+static void play_synth(bool sustained) {
+    static chime_synth::Player player;
+    if (!s_buf) return;
+    player.begin(s_synthStyle, s_synthHour, s_synthQuarter);
+    const uint32_t myGen = s_gen;
+    // The same level rule as a chime off the card: the real thing rides the chime level, a
+    // preview is exempt because being asked to listen and then not hearing it is the one
+    // outcome a picker cannot afford.
+    const float g = (s_vol / 100.0f) * (sustained ? s_chimePct / 100.0f : 1.0f);
+    s_sustained = sustained;
+    const size_t frames = WRITE_CHUNK / 2;
+    for (;;) {
+        if (s_gen != myGen) { i2s_zero_dma_buffer(I2S_PORT); break; }
+        const size_t n = player.render(s_buf, frames);
+        if (n == 0) break;
+        for (size_t k = 0; k < n * 2; ++k) s_buf[k] = (int16_t)(s_buf[k] * g);
+        size_t bw;
+        i2s_write(I2S_PORT, s_buf, n * 2 * sizeof(int16_t), &bw, portMAX_DELAY);
+    }
+    s_sustained = false;
+}
+
 static void play_cue(int cue) {
     const uint32_t myGen = s_gen;
     // Preview (4) and self-test (2) both ignore mute — they're a deliberate "let me hear
     // it" action from the Settings menu, not an automatic notification.
-    if (!s_ok || !s_buf || (s_muted && cue != 2 && cue != 4 && cue != 7 && cue != 9) || s_vol <= 0) return;
+    if (!s_ok || !s_buf || (s_muted && cue != 2 && cue != 4 && cue != 7 && cue != 9 && cue != 11) || s_vol <= 0) return;
     int16_t *buf = s_buf;
     const float amp = (s_vol / 100.0f) * 17000.0f;
     digitalWrite(PIN_AUDIO_PA, HIGH);              // enable speaker amp
@@ -295,6 +325,8 @@ static void play_cue(int cue) {
     } else if (cue == 4) {                          // preview: a specific chime, for the picker UI
         const int idx = constrain(s_previewIdx, 0, CHIME_COUNT - 1);
         play_pcm(CHIMES[idx].pcm, CHIMES[idx].bytes);
+    } else if (cue == 10 || cue == 11) {            // synthesised quarter chime: 10 real, 11 preview
+        play_synth(cue == 10);
     } else if (cue == 8 || cue == 9) {              // streamed from the card, never preloaded
         play_file(s_filePath, cue == 8);
     } else if (cue == 6 || cue == 7) {              // a theme's own sound, from the SD card
@@ -463,6 +495,15 @@ void audio_preview_chime(int idx) {   // ignores mute, like audio_selftest() —
     if (!s_ok) return;
     s_previewIdx = constrain(idx, 0, CHIME_COUNT - 1);
     s_cue = 4;
+    ++s_gen;
+    if (s_sem) xSemaphoreGive(s_sem);
+}
+
+void audio_play_synth_chime(int style, int hour24, int quarter, bool preview) {
+    if (!s_ok || (s_muted && !preview)) return;
+    if (s_sustained && !preview) return;            // see audio_play()
+    s_synthStyle = style; s_synthHour = hour24; s_synthQuarter = quarter;
+    s_cue = preview ? 11 : 10;
     ++s_gen;
     if (s_sem) xSemaphoreGive(s_sem);
 }
