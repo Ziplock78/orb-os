@@ -3081,12 +3081,11 @@ static void beat_cb(lv_timer_t * /*t*/) {
     if (showing && !wasShowing) s_faceShownMs = lv_tick_get();
     wasShowing = showing;
     if (!showing) return;
-    // The device's chosen tick (Settings > Sound > Tick sound) wins over the theme's bank, for the
-    // reason the hourly chime is the device's: it is a sound somebody lives with all day. The
-    // default is "Theme's own", which leaves every existing theme exactly as it was, silent
-    // included.
-    const bool synthTick = tick_synth::isSynth(tick_synth::get());
-    if (!synthTick && theme_audio::tickCount() <= 0) return;
+    // The theme's own ticks win when it ships any; otherwise the device's choice (Settings >
+    // Sound > Tick sound) plays. So the firmware supplies the default and a theme overrides it.
+    const bool themeTick = theme_audio::tickCount() > 0;
+    const bool synthTick = !themeTick && tick_synth::isSynth(tick_synth::get());
+    if (!themeTick && !synthTick) return;
     // s_noTime READ, not refreshed. The drawing callback maintains it; calling time_for_face
     // again here would be a second clock read per wake for an answer that changes about never.
     if (s_noTime) return;

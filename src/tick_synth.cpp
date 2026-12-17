@@ -30,7 +30,7 @@ struct Spec {
     int         variants;
 };
 const Spec SPECS[STYLE_COUNT] = {
-    { "Theme's own", 1 },
+    { "Off (theme's own)", 1 },
     { "Wood",        1 },
     { "Clockwork",   1 },
     { "Tick-Tock",   2 },
