@@ -22,8 +22,8 @@ count on the hour.
 
 **Settings > Sound > Quarters** turns the :15/:30/:45 chimes off, leaving only the hour. It reads
 `n/a` while a recording (or a theme's chime) is selected, because a recording is one fixed clip
-and can only mark the hour. Existing installs keep the recorded Westminster until somebody
-picks a different one.
+and can only mark the hour. Westminster Quarters is the default for any Orb that has never chosen a chime; a saved choice
+always wins.
 
 ## Where the notes come from
 

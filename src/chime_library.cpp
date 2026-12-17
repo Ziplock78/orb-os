@@ -120,7 +120,12 @@ int restore_index() {
     if (!p.begin(NVS_NS, true)) return 0;
     String id = p.getString(NVS_KEY, "");
     p.end();
-    if (id.length() == 0) return 0;
+    if (id.length() == 0) {
+        // Never chosen: default to Westminster Quarters, so a fresh Orb counts :15 :30 :45 and
+        // the hour without anyone opening Settings. A saved choice always wins over this.
+        for (int i = 0; i < s_count; ++i) if (s_list[i].synth == chime_synth::WESTMINSTER) return i;
+        return 0;
+    }
     if (id.startsWith("b:")) {
         const int n = id.substring(2).toInt();
         for (int i = 0; i < s_count; ++i) if (s_list[i].builtin == n) return i;
