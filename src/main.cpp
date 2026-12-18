@@ -893,6 +893,13 @@ static void radar_show_home_custom() {
     radar::knobEnter();   // re-attach style + land in the default view (knob released)
     g_radarViewActive = true;    // adsb_task may now poll; see g_radarViewActive above
 }
+// Push the knob on the clock: ring the chime for the quarter that last struck (:00 :15 :30
+// :45), so you can hear it on demand. Honours mute like any real chime.
+static void clock_press_chime() {
+    struct tm ti;
+    if (!orb_local_time(&ti) || !audio_present()) return;
+    chime_library::playAt(ti.tm_hour, ti.tm_min / 15);
+}
 static void radar_turn_select(int delta) { radar::knobTurn(delta); }
 static void radar_press_custom_or_theme() { radar::knobPress(); }
 static void radar_exit_release_style() { radar::knobExit(); g_radarViewActive = false; }
@@ -2941,7 +2948,7 @@ void setup() {
     // The Clock stays built for ever. It is registered eagerly, which app_shell treats as
     // pinned: it is the screen people come back to, and a rebuild would be felt there more
     // than anywhere else. See the residency note in app_shell.h.
-    app_shell::add(clockview::screen(), theme_style::names().clock, nullptr, nullptr, false, clockview::onEnter, clockview::onExit, !theme_style::apps().clock);
+    app_shell::add(clockview::screen(), theme_style::names().clock, clock_press_chime, nullptr, false, clockview::onEnter, clockview::onExit, !theme_style::apps().clock);
     app_shell::add(radarScreen, theme_style::names().flight, radar_press_custom_or_theme, radar_turn_select, false, radar_show_home_custom, radar_exit_release_style, !theme_style::apps().flight);
 #if !APPS_LAUNCH_ONE
     app_shell::add(radarScreen, theme_style::names().weather,  weather_press_cycle, nullptr, false, radar_show_weather, radar_hide_weather, !theme_style::apps().weather);

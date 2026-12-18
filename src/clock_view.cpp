@@ -3081,10 +3081,11 @@ static void beat_cb(lv_timer_t * /*t*/) {
     if (showing && !wasShowing) s_faceShownMs = lv_tick_get();
     wasShowing = showing;
     if (!showing) return;
-    // The theme's own ticks win when it ships any; otherwise the device's choice (Settings >
-    // Sound > Tick sound) plays. So the firmware supplies the default and a theme overrides it.
-    const bool themeTick = theme_audio::tickCount() > 0;
-    const bool synthTick = !themeTick && tick_synth::isSynth(tick_synth::get());
+    // Whatever is chosen in Settings > Sound > Tick sound plays; "Off (theme's own)", the
+    // default, leaves the theme's bank in charge. Choosing a tick is an explicit act, so it
+    // has to win over the theme or the setting appears to do nothing.
+    const bool synthTick = tick_synth::isSynth(tick_synth::get());
+    const bool themeTick = !synthTick && theme_audio::tickCount() > 0;
     if (!themeTick && !synthTick) return;
     // s_noTime READ, not refreshed. The drawing callback maintains it; calling time_for_face
     // again here would be a second clock read per wake for an answer that changes about never.
