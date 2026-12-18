@@ -58,6 +58,8 @@ extern void host_tick_sound_next();
 extern bool host_chime_quarters();
 extern bool host_chime_quarters_available();
 extern void host_chime_set_quarters(bool on);
+extern const char *host_chime_tone_name();
+extern void host_chime_tone_next();
 extern void host_wifi_scan_start();
 extern int  host_wifi_scan_result(char names[][33], int8_t *rssi, bool *isOpen, int maxN);
 extern void host_wifi_connect(const char *ssid, const char *pass);
@@ -197,7 +199,7 @@ namespace {
     #define WHEEL_FADE     (chrome().wheelFade)
 
     // --- sound submenu ---
-    enum { SND_RADAR = 0, SND_CHIME, SND_CHIME_SEL, SND_QUARTERS, SND_CHIME_VOL, SND_TICK_VOL, SND_TICK_SND, SND_VOLUME, SND_BACK, SND_COUNT };
+    enum { SND_RADAR = 0, SND_CHIME, SND_CHIME_SEL, SND_TONE, SND_QUARTERS, SND_CHIME_VOL, SND_TICK_VOL, SND_TICK_SND, SND_VOLUME, SND_BACK, SND_COUNT };
     // Which level the one slider page is adjusting. Three sliders that look identical and
     // behave identically do not want three pages: the page is the control, and this is what
     // it is pointed at.
@@ -718,6 +720,8 @@ namespace {
         lv_label_set_text(s_sndItems[SND_CHIME], b);
         snprintf(b, sizeof(b), "Audio: %s", host_chime_name(host_chime_index()));
         lv_label_set_text(s_sndItems[SND_CHIME_SEL], b);
+        snprintf(b, sizeof(b), "Chime tone: %s", host_chime_tone_name());
+        lv_label_set_text(s_sndItems[SND_TONE], b);
         // A recording is one clip and can only mark the hour, so say plainly that this does
         // nothing for it rather than showing a switch that appears to be on and is not heard.
         if (host_chime_quarters_available())
@@ -1595,6 +1599,9 @@ void settingsview::onPress() {
             s_chimeSel = host_chime_index();
             show_page(MODE_CHIME_SELECT);
             host_chime_preview(s_chimeSel);             // preview the current pick on entry
+        } else if (s_sndSel == SND_TONE) {
+            host_chime_tone_next();                     // each press moves to the next and plays it
+            refresh_sound();
         } else if (s_sndSel == SND_QUARTERS) {
             if (host_chime_quarters_available()) {
                 const bool on = !host_chime_quarters();

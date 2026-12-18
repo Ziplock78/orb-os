@@ -51,6 +51,30 @@ const uint8_t ORDER_Q3[]    = { 3, 4, 0 };
 // grandfather clock sounds like a clock and not like a bell.
 const float RATIO[3] = { 1.0f, 2.76f, 5.40f };
 
+// One row per Tone. ratio: partial frequencies against the note. amp / t60: strength and seconds
+// to fall 60 dB for a quarter bell then the hour bell. pitch: multiplier on the note, because a
+// wood block sounds like a pitch only when it is high and a big bell only when it is low.
+struct ToneDef {
+    const char *name;
+    float ratio[3];
+    float ampQ[3], ampH[3];
+    float t60Q[3], t60H[3];
+    float pitch;
+};
+const ToneDef TONES[TONE_COUNT] = {
+    { "Tube",             { 1.0f, 2.76f, 5.40f }, { 1.00f, 0.40f, 0.16f }, { 1.00f, 0.60f, 0.34f }, { 2.8f, 1.1f, 0.45f }, { 5.0f, 2.2f, 1.0f }, 1.0f },
+    // A thin steel rod: brighter and lighter than the tube, with a shorter shimmer.
+    { "Rod",              { 1.0f, 2.93f, 5.15f }, { 1.00f, 0.55f, 0.30f }, { 1.00f, 0.65f, 0.40f }, { 1.5f, 0.6f, 0.25f }, { 2.6f, 1.0f, 0.4f }, 1.5f },
+    // Wood: a knock with almost no ring, high enough to read as a pitch.
+    { "Woodblock",        { 1.0f, 2.30f, 3.70f }, { 1.70f, 1.10f, 0.60f }, { 1.70f, 1.20f, 0.70f }, { 0.16f, 0.08f, 0.04f }, { 0.28f, 0.12f, 0.06f }, 2.0f },
+    // Struck steel: a low clank whose partials do not line up, which is the industrial part.
+    // Shorter than a bell, because it is a hammer on a girder and not something hung to ring.
+    { "Industrial",       { 1.0f, 1.59f, 2.14f }, { 1.00f, 0.85f, 0.65f }, { 1.00f, 0.90f, 0.70f }, { 2.2f, 1.3f, 0.7f }, { 3.6f, 2.2f, 1.2f }, 0.5f },
+    // A hung bell: the minor-third partial over the note is what makes it a bell and not a tube.
+    { "Bells",            { 1.0f, 1.20f, 2.00f }, { 1.00f, 0.62f, 0.50f }, { 1.00f, 0.70f, 0.55f }, { 4.5f, 3.2f, 1.8f }, { 7.0f, 5.0f, 3.0f }, 1.0f },
+};
+int g_tone = TONE_TUBE;
+
 }  // namespace
 
 const char *styleName(int style) {
@@ -58,6 +82,10 @@ const char *styleName(int style) {
     if (style < 0 || style >= N_TUNES) return "";
     return TUNES[style].name;
 }
+
+const char *toneName(int t) { return (t >= 0 && t < TONE_COUNT) ? TONES[t].name : ""; }
+void setTone(int t) { if (t >= 0 && t < TONE_COUNT) g_tone = t; }
+int  tone() { return g_tone; }
 
 bool styleIsValid(int style) { return style >= 0 && style < STYLE_COUNT; }
 
@@ -185,14 +213,11 @@ void Player::startVoice(const Event &e) {
     // A struck bell: a few damped partials. Each is a complex rotor that shrinks by a fixed
     // factor per sample, which is an exponential decay for four multiplies and no sinf().
     const bool hour = (e.kind == 1);
-    static const float AMP_Q[3]  = { 1.00f, 0.40f, 0.16f };
-    static const float AMP_H[3]  = { 1.00f, 0.60f, 0.34f };
-    static const float T60_Q[3]  = { 2.8f, 1.1f, 0.45f };   // seconds to fall 60 dB
-    static const float T60_H[3]  = { 5.0f, 2.2f, 1.0f };
-    const float *amp = hour ? AMP_H : AMP_Q;
-    const float *t60 = hour ? T60_H : T60_Q;
+    const ToneDef &td = TONES[g_tone];
+    const float *amp = hour ? td.ampH : td.ampQ;
+    const float *t60 = hour ? td.t60H : td.t60Q;
     for (int i = 0; i < 3; ++i) {
-        const float hz = e.hz * RATIO[i];
+        const float hz = e.hz * td.pitch * td.ratio[i];
         if (hz > 0.45f * sr) { v->p[i] = Partial{ 0, 0, 1, 0 }; continue; }   // above what 16 kHz holds
         const float w = 2.0f * PI_F * hz / sr;
         const float r = powf(10.0f, -3.0f / (t60[i] * sr));

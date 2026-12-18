@@ -28,7 +28,35 @@ static void writeWav(const char *path, const std::vector<int16_t> &mono) {
     fwrite(mono.data(), 2, mono.size(), f); fclose(f);
 }
 
+static std::vector<int16_t> renderTone(int tone, int hour, int quarter) {
+    setTone(tone);
+    Player p; p.begin(WESTMINSTER, hour, quarter);
+    std::vector<int16_t> out; int16_t buf[512];
+    size_t n; while ((n = p.render(buf, 256)) > 0) for (size_t i = 0; i < n; ++i) out.push_back(buf[2 * i]);
+    return out;
+}
+
+static void toneChecks(const char *dir) {
+    double rms[TONE_COUNT], len[TONE_COUNT];
+    for (int t = 0; t < TONE_COUNT; ++t) {
+        auto a = renderTone(t, 3, 0);
+        double e = 0; int pk = 0; for (auto v : a) { e += (double)v * v; pk = std::max(pk, std::abs((int)v)); }
+        rms[t] = sqrt(e / a.size()); len[t] = a.size() / (double)SAMPLE_RATE;
+        printf("tone %-17s  %.1fs  rms %.0f  peak %d\n", toneName(t), len[t], rms[t], pk);
+        CHECK(pk > 3000 && pk <= 32767, "tone %s peak %d", toneName(t), pk);
+        CHECK(len[t] > 3.0 && len[t] < 60.0, "tone %s length %.1f", toneName(t), len[t]);
+        if (dir) { char path[256]; snprintf(path, sizeof path, "%s/tone_%d.wav", dir, t); writeWav(path, a); }
+    }
+    CHECK(len[TONE_WOODBLOCK] < len[TONE_TUBE], "woodblock should be shorter than tube");
+    CHECK(len[TONE_BELLS] > len[TONE_TUBE], "bells should ring longer than tube");
+    CHECK(std::string(toneName(TONE_INDUSTRIAL)) == "Industrial" && std::string(toneName(TONE_BELLS)) == "Bells", "industrial and bells are separate tones");
+    CHECK(rms[TONE_WOODBLOCK] != rms[TONE_TUBE], "tones identical");
+    setTone(TONE_TUBE);
+    CHECK(tone() == TONE_TUBE && std::string(toneName(TONE_ROD)) == "Rod" && std::string(toneName(99)).empty(), "tone names");
+}
+
 int main(int argc, char **argv) {
+    toneChecks(argc > 1 ? argv[1] : nullptr);
     // --- the published sequences, bell 1 = lowest (Antique Clocks Guy / NAWCC tables) ---
     CHECK(seq(WESTMINSTER, 0) == "4321" && seq(WESTMINSTER, 1) == "2431" && seq(WESTMINSTER, 2) == "2342" &&
           seq(WESTMINSTER, 3) == "4231" && seq(WESTMINSTER, 4) == "1342", "westminster phrases");
@@ -83,3 +111,4 @@ int main(int argc, char **argv) {
     printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
     return fails ? 1 : 0;
 }
+
