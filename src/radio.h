@@ -21,6 +21,8 @@ void        begin();                 // load the station list (SD override if pr
 int         count();
 const char *name(int idx);
 const char *genre(int idx);
+int         savedVolume();           // 0..100, NVS; 70 the first time
+void        setVolume(int pct, bool save);   // the stream's own level on top of the master volume
 int         savedIndex();            // the last station listened to (NVS)
 
 void        tune(int idx);           // start or switch; returns immediately

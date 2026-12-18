@@ -269,6 +269,18 @@ int savedIndex() {
     return (i >= 0 && i < s_n) ? i : 0;
 }
 
+int savedVolume() {
+    Preferences p; int v = 70;
+    if (p.begin("capsuleradar", true)) { v = p.getInt("radioVol", 70); p.end(); }
+    return v < 0 ? 0 : (v > 100 ? 100 : v);
+}
+
+void setVolume(int pct, bool save) {
+    audio_stream_set_gain(pct);
+    if (!save) return;
+    Preferences p; if (p.begin("capsuleradar", false)) { p.putInt("radioVol", pct); p.end(); }
+}
+
 void tune(int idx) {
     if (idx < 0 || idx >= s_n) return;
     Preferences p; if (p.begin("capsuleradar", false)) { p.putInt("radioSt", idx); p.end(); }
@@ -298,6 +310,8 @@ namespace radio {
 static State s_simState = IDLE; static int s_simCur = -1; static int s_simLevel = 0;
 void begin() { defaults(); }
 int  savedIndex() { return 0; }
+int  savedVolume() { return 70; }
+void setVolume(int, bool) {}
 void tune(int i) { if (i >= 0 && i < s_n) { s_simCur = i; s_simState = PLAYING; } }
 void stop() { s_simState = IDLE; s_simCur = -1; }
 State state() { return s_simState; }

@@ -475,6 +475,9 @@ void audio_preview_chime(int idx) {   // ignores mute, like audio_selftest() —
     if (s_sem) xSemaphoreGive(s_sem);
 }
 
+static volatile int s_streamPct = 70;
+void audio_stream_set_gain(int pct) { s_streamPct = constrain(pct, 0, 100); }
+
 bool audio_stream_write(const int16_t *stereo, size_t frames) {
     if (!s_ok || !s_i2sMu || !stereo || frames == 0) return false;
     // Short wait, so a chime that holds the port for half a minute makes the radio drop what it
@@ -484,7 +487,8 @@ bool audio_stream_write(const int16_t *stereo, size_t frames) {
     // or the decoder runs happily into a muted speaker.
     if (digitalRead(PIN_AUDIO_PA) == LOW) { digitalWrite(PIN_AUDIO_PA, HIGH); delay(8); }
     static int16_t out[512 * 2];
-    const float g = s_muted ? 0.0f : (s_vol / 100.0f);
+    const float sp = s_streamPct / 100.0f;
+    const float g = s_muted ? 0.0f : (s_vol / 100.0f) * sp * sp;   // squared: even steps sound even
     size_t done = 0;
     while (done < frames) {
         const size_t n = (frames - done) < 512 ? (frames - done) : 512;

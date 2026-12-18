@@ -80,4 +80,5 @@ void        audio_preview_chime(int idx); // play a specific chime once, ignorin
 // decoder. Follows device volume and mute, yields to every cue, returns false if the port was
 // held too long (a chime ringing) and the audio was dropped.
 bool audio_stream_write(const int16_t *stereo, size_t frames);
+void audio_stream_set_gain(int pct);   // radio's own level 0..100, on top of the master volume
 void audio_stream_flush();   // silence what the DMA still holds
