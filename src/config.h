@@ -34,6 +34,9 @@
 // at 34 for the same reason; Studio hides the controls behind its own flag rather than the
 // device pretending it never understood them.
 #define APPS_LAUNCH_ONE 1
+// Weather Radar is back on the roster on its own (the other two stay off). The radar already
+// existed; this build adds it next to Clock, Flight Tracker and News. Set to 0 to cut it again.
+#define APPS_WEATHER 1
 
 // ---------- Home location ----------
 // A PLACEHOLDER, and deliberately not a place. The device has exactly two location inputs

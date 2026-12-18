@@ -74,3 +74,10 @@ const char *audio_chime_name(int idx);    // display name, bounds-checked
 int         audio_chime_index();          // currently selected chime
 void        audio_set_chime(int idx);     // select active chime (caller persists the index)
 void        audio_preview_chime(int idx); // play a specific chime once, ignoring mute (picker UI)
+
+// Continuous playback for the internet radio: 16 kHz, 16-bit, stereo interleaved, `frames`
+// stereo frames. Blocks for as long as the DMA takes to accept them, which is what paces the
+// decoder. Follows device volume and mute, yields to every cue, returns false if the port was
+// held too long (a chime ringing) and the audio was dropped.
+bool audio_stream_write(const int16_t *stereo, size_t frames);
+void audio_stream_flush();   // silence what the DMA still holds

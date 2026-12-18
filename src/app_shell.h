@@ -88,14 +88,18 @@ namespace app_shell {
     enum Slot {
         APP_CLOCK = 0,
         APP_FLIGHT,
-#if !APPS_LAUNCH_ONE
+#if APPS_WEATHER
         APP_WEATHER,
+#endif
+#if !APPS_LAUNCH_ONE
         APP_SURVEILLANCE,
 #endif
         APP_INTEL,
 #if !APPS_LAUNCH_ONE
         APP_TICKER,
 #endif
+        APP_LOCATION,
+        APP_RADIO,
         APP_SETTINGS,
         APP_COUNT,
     };
