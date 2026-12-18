@@ -30,6 +30,8 @@ int         s_n = 0;
 bool        s_playing = false;       // the listener wants sound (as opposed to stopped by a push)
 uint32_t    s_turnedAt = 0;          // when the dial last moved; 0 = nothing pending
 bool        s_pending = false;
+int         s_volume = 70;           // radio's own level, 0..100, kept across power cycles
+uint32_t    s_volShownAt = 0;        // status line shows the level for a moment after a turn
 app_look::Look s_look;
 lv_obj_t   *s_plate = nullptr, *s_glass = nullptr;
 
@@ -79,12 +81,14 @@ void timerCb(lv_timer_t *) {
     // Status line: say what is actually happening, not what was asked for.
     char buf[64];
     const radio::State st = radio::state();
-    if (s_pending && s_playing)         snprintf(buf, sizeof(buf), "Tuning...");
+    if (s_volShownAt && nowMs() - s_volShownAt < 1500) snprintf(buf, sizeof(buf), "Volume %d%%", s_volume);
+    else if (s_pending && s_playing)    snprintf(buf, sizeof(buf), "Tuning...");
     else if (!s_playing)                snprintf(buf, sizeof(buf), "Stopped");
     else if (radio::current() != s_sel) snprintf(buf, sizeof(buf), "Tuning...");
     else                                snprintf(buf, sizeof(buf), "%s", radio::status());
     lv_label_set_text(s_status, buf);
     lv_obj_set_style_text_color(s_status,
+        (s_volShownAt && nowMs() - s_volShownAt < 1500) ? s_look.main :
         st == radio::FAILED ? lv_color_hex(0xFF6A5A) : (st == radio::PLAYING && s_playing ? okColor() : offColor()), 0);
 
     // Level meter: nine bars, the middle one tallest, driven by the stream's loudness.
@@ -97,7 +101,7 @@ void timerCb(lv_timer_t *) {
         lv_obj_set_y(s_bar[i], 392 - h);
         lv_obj_set_style_bg_color(s_bar[i], lvl > 0 ? s_look.accent : (s_look.themed ? s_look.dim : lv_color_hex(0x2A303B)), 0);
     }
-    lv_label_set_text(s_hint, s_playing ? "Push to stop" : "Push to play");
+    lv_label_set_text(s_hint, "Turn: volume   Push: next station");
 }
 
 lv_obj_t *mkLabel(const lv_font_t *f, lv_color_t c, int y, int w) {
@@ -123,6 +127,8 @@ void loadLook() {
 
 void radioview::init() {
     radio::begin();
+    s_volume = radio::savedVolume();
+    radio::setVolume(s_volume, false);
     s_n = radio::count();
     s_sel = radio::savedIndex();
 
@@ -181,16 +187,23 @@ void radioview::onExit() {
     radio::stop();
 }
 
+// Push: on to the next station, wrapping at the end. Always plays, so it also restarts a
+// radio that had failed or been stopped.
 void radioview::onPress() {
-    s_playing = !s_playing;
+    if (s_n <= 0) return;
+    s_sel = (s_sel + 1) % s_n;
+    s_playing = true;
     s_pending = false;
-    if (s_playing) radio::tune(s_sel); else radio::stop();
+    refresh();
+    radio::tune(s_sel);
 }
 
+// Turn: volume, five points a click.
 void radioview::onTurn(int delta) {
-    if (s_n <= 0 || delta == 0) return;
-    s_sel = ((s_sel + (delta > 0 ? 1 : -1)) % s_n + s_n) % s_n;
-    s_turnedAt = nowMs();
-    s_pending = true;
-    refresh();
+    if (delta == 0) return;
+    s_volume += delta > 0 ? 5 : -5;
+    if (s_volume < 0) s_volume = 0;
+    if (s_volume > 100) s_volume = 100;
+    radio::setVolume(s_volume, true);
+    s_volShownAt = nowMs() ? nowMs() : 1;
 }
