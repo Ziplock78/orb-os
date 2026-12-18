@@ -1,6 +1,7 @@
 #include "location_view.h"
 #include "config.h"
 #include "app_look.h"
+#include "locmap.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,7 +26,8 @@ lv_timer_t *s_timer = nullptr;
 bool        s_dms = false;
 uint32_t    s_phase = 0;
 app_look::Look s_look;
-lv_obj_t   *s_plate = nullptr, *s_glass = nullptr;
+lv_obj_t   *s_plate = nullptr, *s_glass = nullptr, *s_map = nullptr, *s_attr = nullptr;
+bool        s_mapShown = false;
 
 lv_color_t okColor()   { return s_look.themed ? s_look.accent : lv_color_hex(0x7CFC9A); }
 
@@ -67,7 +69,25 @@ void refresh() {
     else lv_label_set_text(s_place, "Home");
 }
 
+void showMap() {
+    const bool ready = locmap::state() == locmap::READY;
+    if (ready == s_mapShown) return;
+    s_mapShown = ready;
+    if (ready) {
+        lv_img_set_src(s_map, locmap::image());
+        lv_obj_clear_flag(s_map, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_attr, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_map, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_attr, LV_OBJ_FLAG_HIDDEN);
+    }
+    // Streets replace the range rings and crosshair; without a map they stay.
+    for (int i = 0; i < 3; ++i) if (ready) lv_obj_add_flag(s_ring[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_clear_flag(s_ring[i], LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < 2; ++i) if (ready) lv_obj_add_flag(s_cross[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_clear_flag(s_cross[i], LV_OBJ_FLAG_HIDDEN);
+}
+
 void timerCb(lv_timer_t *) {
+    showMap();
     // The pulse: a ring that grows from the pin and fades, once every two seconds.
     s_phase = (s_phase + 1) % 20;
     const int r = 10 + (int)(s_phase * 8);
@@ -143,6 +163,13 @@ void locationview::init() {
         lv_obj_align(s_cardinal[i], LV_ALIGN_TOP_LEFT, CX + dx[i] - 6, cy + dy[i] - 10);
     }
 
+    // The street map sits under everything else once it has arrived.
+    s_map = lv_img_create(s_screen);
+    lv_obj_clear_flag(s_map, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_map, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_center(s_map);
+    lv_obj_move_background(s_map);
+
     // The pin.
     lv_obj_t *pin = lv_obj_create(s_screen);
     lv_obj_remove_style_all(pin);
@@ -160,6 +187,9 @@ void locationview::init() {
     s_src   = mkLabel(s_look.fSmall, s_look.soft, 392, 340);
     s_hint  = mkLabel(s_look.fSmall, s_look.dim, 416, 200);
     lv_label_set_text(s_hint, "Push for degrees / minutes");
+    s_attr = mkLabel(s_look.fSmall == &lv_font_montserrat_14 ? &lv_font_montserrat_12 : s_look.fSmall, s_look.dim, 54, 260);
+    lv_label_set_text(s_attr, "\xC2\xA9 OpenStreetMap contributors");
+    lv_obj_add_flag(s_attr, LV_OBJ_FLAG_HIDDEN);
 
     refresh();
     s_timer = lv_timer_create(timerCb, 100, nullptr);
@@ -168,8 +198,12 @@ void locationview::init() {
 
 lv_obj_t *locationview::screen() { return s_screen; }
 
-void locationview::onEnter() { app_look::attach_art(s_screen, &s_plate, &s_glass); s_phase = 0; refresh(); if (s_timer) lv_timer_resume(s_timer); }
-void locationview::onExit()  { app_look::release_art(); if (s_timer) lv_timer_pause(s_timer); }
+void locationview::onEnter() {
+    double la = 0, lo = 0; bool live = false; int sats = 0;
+    if (host_location_info(&la, &lo, &live, &sats))
+        locmap::request(la, lo, lv_color_to32(s_look.bg) & 0xFFFFFF, lv_color_to32(s_look.themed ? lv_color_mix(s_look.soft, s_look.bg, 200) : lv_color_hex(0x3A8A70)) & 0xFFFFFF);
+    app_look::attach_art(s_screen, &s_plate, &s_glass); s_phase = 0; refresh(); if (s_timer) lv_timer_resume(s_timer); }
+void locationview::onExit()  { app_look::release_art(); locmap::release(); s_mapShown = true; showMap(); if (s_timer) lv_timer_pause(s_timer); }
 
 void locationview::onPress() {
     s_dms = !s_dms;
