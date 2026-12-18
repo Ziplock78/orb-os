@@ -350,6 +350,11 @@ static void play_cue(int cue) {
     digitalWrite(PIN_AUDIO_PA, LOW);               // mute amp between pings (saves power, kills hiss)
 }
 
+// One writer on the I2S port at a time. The radio streams for minutes; a tick, a beep or a chime
+// has to be able to cut in, and two tasks writing into the DMA at once would splice their
+// samples together. Cues hold this for as long as they sound, the radio takes it per piece.
+static SemaphoreHandle_t s_i2sMu = nullptr;
+
 static void audio_task(void *) {
     for (;;) {
         if (xSemaphoreTake(s_sem, portMAX_DELAY) != pdTRUE) continue;
@@ -358,11 +363,14 @@ static void audio_task(void *) {
         // honouring that token would replay a sound whose turn has passed. One playback per
         // burst, and it is always the latest.
         while (xSemaphoreTake(s_sem, 0) == pdTRUE) { }
+        if (s_i2sMu) xSemaphoreTake(s_i2sMu, portMAX_DELAY);
         play_cue(s_cue);
+        if (s_i2sMu) xSemaphoreGive(s_i2sMu);
     }
 }
 
 bool audio_begin() {
+    if (!s_i2sMu) s_i2sMu = xSemaphoreCreateMutex();
     pinMode(PIN_AUDIO_PA, OUTPUT);
     digitalWrite(PIN_AUDIO_PA, LOW);
 
@@ -507,3 +515,24 @@ void audio_play_synth_chime(int style, int hour24, int quarter, bool preview) {
     ++s_gen;
     if (s_sem) xSemaphoreGive(s_sem);
 }
+
+bool audio_stream_write(const int16_t *stereo, size_t frames) {
+    if (!s_ok || !s_i2sMu || !stereo || frames == 0) return false;
+    // Short wait, so a chime that holds the port for half a minute makes the radio drop what it
+    // was holding and carry on after it rather than hang the decoder.
+    if (xSemaphoreTake(s_i2sMu, pdMS_TO_TICKS(250)) != pdTRUE) return false;
+    static int16_t out[512 * 2];
+    const float g = s_muted ? 0.0f : (s_vol / 100.0f);
+    size_t done = 0;
+    while (done < frames) {
+        const size_t n = (frames - done) < 512 ? (frames - done) : 512;
+        for (size_t k = 0; k < n * 2; ++k) out[k] = (int16_t)(stereo[done * 2 + k] * g);
+        size_t bw;
+        i2s_write(I2S_PORT, out, n * 2 * sizeof(int16_t), &bw, portMAX_DELAY);
+        done += n;
+    }
+    xSemaphoreGive(s_i2sMu);
+    return true;
+}
+
+void audio_stream_flush() { if (s_ok) i2s_zero_dma_buffer(I2S_PORT); }
