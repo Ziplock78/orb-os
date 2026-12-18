@@ -1,5 +1,6 @@
 #include "location_view.h"
 #include "config.h"
+#include "app_look.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +24,10 @@ lv_point_t  s_crossPts[2][2];
 lv_timer_t *s_timer = nullptr;
 bool        s_dms = false;
 uint32_t    s_phase = 0;
+app_look::Look s_look;
+lv_obj_t   *s_plate = nullptr, *s_glass = nullptr;
+
+lv_color_t okColor()   { return s_look.themed ? s_look.accent : lv_color_hex(0x7CFC9A); }
 
 void formatCoord(char *out, size_t n, double v, bool isLat) {
     const char hemi = isLat ? (v >= 0 ? 'N' : 'S') : (v >= 0 ? 'E' : 'W');
@@ -51,10 +56,10 @@ void refresh() {
     formatCoord(b, sizeof(b), lon, false); lv_label_set_text(s_lon, b);
     if (live) {
         snprintf(b, sizeof(b), "GPS FIX  -  %d SATS", sats);
-        lv_obj_set_style_text_color(s_src, lv_color_hex(0x7CFC9A), 0);
+        lv_obj_set_style_text_color(s_src, okColor(), 0);
     } else {
         snprintf(b, sizeof(b), "SAVED LOCATION  -  NO GPS FIX");
-        lv_obj_set_style_text_color(s_src, lv_color_hex(0xFFB020), 0);
+        lv_obj_set_style_text_color(s_src, s_look.themed ? s_look.soft : lv_color_hex(0xFFB020), 0);
     }
     lv_label_set_text(s_src, b);
     char nm[64] = "";
@@ -99,18 +104,24 @@ lv_obj_t *mkRing(int r, lv_color_t c, int w) {
 }  // namespace
 
 void locationview::init() {
+    s_look = app_look::get(&lv_font_montserrat_32, &lv_font_montserrat_24, &lv_font_montserrat_14,
+        lv_color_hex(0x070B0A), lv_color_hex(0x3F5A50), lv_color_hex(0xE8F5EF), lv_color_hex(0x7CFFC4),
+        lv_color_hex(0x16322A), lv_color_hex(0x3DFFA0));
+    const lv_color_t ringA = s_look.themed ? s_look.dim : lv_color_hex(0x16322A);
+    const lv_color_t ringB = s_look.themed ? lv_color_mix(s_look.soft, s_look.bg, 150) : lv_color_hex(0x1B3F34);
+    const lv_color_t ringC = s_look.themed ? lv_color_mix(s_look.soft, s_look.bg, 190) : lv_color_hex(0x225042);
     s_screen = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(s_screen, lv_color_hex(0x070B0A), 0);
+    lv_obj_set_style_bg_color(s_screen, s_look.bg, 0);
     lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_border_width(s_screen, 0, 0);
 
     // The map-ish backdrop: three range rings and a crosshair, centred a little above middle so
     // the numbers have the lower half. Quiet green on near-black, like a GPS handheld.
-    s_ring[0] = mkRing(170, lv_color_hex(0x16322A), 2);
-    s_ring[1] = mkRing(112, lv_color_hex(0x1B3F34), 2);
-    s_ring[2] = mkRing(54,  lv_color_hex(0x225042), 2);
-    s_pulse   = mkRing(10,  lv_color_hex(0x3DFFA0), 2);
+    s_ring[0] = mkRing(170, ringA, 2);
+    s_ring[1] = mkRing(112, ringB, 2);
+    s_ring[2] = mkRing(54,  ringC, 2);
+    s_pulse   = mkRing(10,  s_look.accent, 2);
 
     const int cy = CY - 28;
     s_crossPts[0][0] = { (lv_coord_t)(CX - 176), (lv_coord_t)cy }; s_crossPts[0][1] = { (lv_coord_t)(CX + 176), (lv_coord_t)cy };
@@ -118,7 +129,7 @@ void locationview::init() {
     for (int i = 0; i < 2; ++i) {
         s_cross[i] = lv_line_create(s_screen);
         lv_line_set_points(s_cross[i], s_crossPts[i], 2);
-        lv_obj_set_style_line_color(s_cross[i], lv_color_hex(0x16322A), 0);
+        lv_obj_set_style_line_color(s_cross[i], ringA, 0);
         lv_obj_set_style_line_width(s_cross[i], 1, 0);
     }
     const char *dir[4] = { "N", "E", "S", "W" };
@@ -127,8 +138,8 @@ void locationview::init() {
         if (i == 2) continue;                    // the S would sit under the place name
         s_cardinal[i] = lv_label_create(s_screen);
         lv_label_set_text(s_cardinal[i], dir[i]);
-        lv_obj_set_style_text_font(s_cardinal[i], &lv_font_montserrat_16, 0);
-        lv_obj_set_style_text_color(s_cardinal[i], i == 0 ? lv_color_hex(0xFF6A5A) : lv_color_hex(0x3A6A5A), 0);
+        lv_obj_set_style_text_font(s_cardinal[i], s_look.fSmall == &lv_font_montserrat_14 ? &lv_font_montserrat_16 : s_look.fSmall, 0);
+        lv_obj_set_style_text_color(s_cardinal[i], i == 0 ? lv_color_hex(0xFF6A5A) : (s_look.themed ? s_look.soft : lv_color_hex(0x3A6A5A)), 0);
         lv_obj_align(s_cardinal[i], LV_ALIGN_TOP_LEFT, CX + dx[i] - 6, cy + dy[i] - 10);
     }
 
@@ -138,16 +149,16 @@ void locationview::init() {
     lv_obj_set_size(pin, 16, 16);
     lv_obj_set_pos(pin, CX - 8, cy - 8);
     lv_obj_set_style_radius(pin, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(pin, lv_color_hex(0x3DFFA0), 0);
+    lv_obj_set_style_bg_color(pin, s_look.accent, 0);
     lv_obj_set_style_bg_opa(pin, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(pin, 3, 0);
-    lv_obj_set_style_border_color(pin, lv_color_hex(0x070B0A), 0);
+    lv_obj_set_style_border_color(pin, s_look.bg, 0);
 
-    s_place = mkLabel(&lv_font_montserrat_24, lv_color_hex(0xE8F5EF), 262, 320);
-    s_lat   = mkLabel(&lv_font_montserrat_32, lv_color_hex(0x7CFFC4), 302, 400);
-    s_lon   = mkLabel(&lv_font_montserrat_32, lv_color_hex(0x7CFFC4), 342, 400);
-    s_src   = mkLabel(&lv_font_montserrat_14, lv_color_hex(0xFFB020), 392, 340);
-    s_hint  = mkLabel(&lv_font_montserrat_12, lv_color_hex(0x3F5A50), 416, 200);
+    s_place = mkLabel(s_look.fMid, s_look.main, 262, 320);
+    s_lat   = mkLabel(s_look.fBig, s_look.themed ? s_look.accent : lv_color_hex(0x7CFFC4), 302, 400);
+    s_lon   = mkLabel(s_look.fBig, s_look.themed ? s_look.accent : lv_color_hex(0x7CFFC4), 342, 400);
+    s_src   = mkLabel(s_look.fSmall, s_look.soft, 392, 340);
+    s_hint  = mkLabel(s_look.fSmall, s_look.dim, 416, 200);
     lv_label_set_text(s_hint, "Push for degrees / minutes");
 
     refresh();
@@ -157,8 +168,8 @@ void locationview::init() {
 
 lv_obj_t *locationview::screen() { return s_screen; }
 
-void locationview::onEnter() { s_phase = 0; refresh(); if (s_timer) lv_timer_resume(s_timer); }
-void locationview::onExit()  { if (s_timer) lv_timer_pause(s_timer); }
+void locationview::onEnter() { app_look::attach_art(s_screen, &s_plate, &s_glass); s_phase = 0; refresh(); if (s_timer) lv_timer_resume(s_timer); }
+void locationview::onExit()  { app_look::release_art(); if (s_timer) lv_timer_pause(s_timer); }
 
 void locationview::onPress() {
     s_dms = !s_dms;

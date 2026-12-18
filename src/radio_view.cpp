@@ -1,6 +1,7 @@
 #include "radio_view.h"
 #include "radio.h"
 #include "config.h"
+#include "app_look.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -29,6 +30,11 @@ int         s_n = 0;
 bool        s_playing = false;       // the listener wants sound (as opposed to stopped by a push)
 uint32_t    s_turnedAt = 0;          // when the dial last moved; 0 = nothing pending
 bool        s_pending = false;
+app_look::Look s_look;
+lv_obj_t   *s_plate = nullptr, *s_glass = nullptr;
+
+lv_color_t okColor()   { return s_look.themed ? s_look.accent : lv_color_hex(0x7CFC9A); }
+lv_color_t offColor()  { return s_look.themed ? s_look.soft   : lv_color_hex(0x8A93A3); }
 
 uint32_t nowMs() { return lv_tick_get(); }
 
@@ -47,7 +53,7 @@ void placeTicks() {
         s_tickPts[i][0] = { (lv_coord_t)(CX + r0 * sinf(a)), (lv_coord_t)(CY - r0 * cosf(a)) };
         s_tickPts[i][1] = { (lv_coord_t)(CX + r1 * sinf(a)), (lv_coord_t)(CY - r1 * cosf(a)) };
         lv_line_set_points(s_tick[i], s_tickPts[i], 2);
-        lv_obj_set_style_line_color(s_tick[i], on ? lv_color_hex(0xFFB020) : lv_color_hex(0x4A5260), 0);
+        lv_obj_set_style_line_color(s_tick[i], on ? s_look.accent : s_look.dim, 0);
         lv_obj_set_style_line_width(s_tick[i], on ? 6 : 3, 0);
         lv_obj_clear_flag(s_tick[i], LV_OBJ_FLAG_HIDDEN);
     }
@@ -79,7 +85,7 @@ void timerCb(lv_timer_t *) {
     else                                snprintf(buf, sizeof(buf), "%s", radio::status());
     lv_label_set_text(s_status, buf);
     lv_obj_set_style_text_color(s_status,
-        st == radio::FAILED ? lv_color_hex(0xFF6A5A) : (st == radio::PLAYING && s_playing ? lv_color_hex(0x7CFC9A) : lv_color_hex(0x8A93A3)), 0);
+        st == radio::FAILED ? lv_color_hex(0xFF6A5A) : (st == radio::PLAYING && s_playing ? okColor() : offColor()), 0);
 
     // Level meter: nine bars, the middle one tallest, driven by the stream's loudness.
     const int lvl = (s_playing && radio::current() == s_sel) ? radio::level() : 0;
@@ -89,7 +95,7 @@ void timerCb(lv_timer_t *) {
         if (h > 52) h = 52;
         lv_obj_set_height(s_bar[i], h);
         lv_obj_set_y(s_bar[i], 392 - h);
-        lv_obj_set_style_bg_color(s_bar[i], lvl > 0 ? lv_color_hex(0xFFB020) : lv_color_hex(0x2A303B), 0);
+        lv_obj_set_style_bg_color(s_bar[i], lvl > 0 ? s_look.accent : (s_look.themed ? s_look.dim : lv_color_hex(0x2A303B)), 0);
     }
     lv_label_set_text(s_hint, s_playing ? "Push to stop" : "Push to play");
 }
@@ -107,13 +113,22 @@ lv_obj_t *mkLabel(const lv_font_t *f, lv_color_t c, int y, int w) {
 
 }  // namespace
 
+namespace {
+void loadLook() {
+    s_look = app_look::get(&lv_font_montserrat_32, &lv_font_montserrat_18, &lv_font_montserrat_14,
+        lv_color_hex(0x0B0D12), lv_color_hex(0x6A7384), lv_color_hex(0xF2F4F8), lv_color_hex(0x9AA3B5),
+        lv_color_hex(0x4A5260), lv_color_hex(0xFFB020));
+}
+}  // namespace
+
 void radioview::init() {
     radio::begin();
     s_n = radio::count();
     s_sel = radio::savedIndex();
 
+    loadLook();
     s_screen = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(s_screen, lv_color_hex(0x0B0D12), 0);
+    lv_obj_set_style_bg_color(s_screen, s_look.bg, 0);
     lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_border_width(s_screen, 0, 0);
@@ -123,15 +138,15 @@ void radioview::init() {
         lv_obj_set_style_line_rounded(s_tick[i], true, 0);
     }
     s_needle = lv_line_create(s_screen);
-    lv_obj_set_style_line_color(s_needle, lv_color_hex(0xFFB020), 0);
+    lv_obj_set_style_line_color(s_needle, s_look.accent, 0);
     lv_obj_set_style_line_width(s_needle, 4, 0);
     lv_obj_set_style_line_rounded(s_needle, true, 0);
 
-    s_head   = mkLabel(&lv_font_montserrat_16, lv_color_hex(0x6A7384), 96, 200);
+    s_head   = mkLabel(s_look.fSmall, s_look.head, 96, 200);
     lv_label_set_text(s_head, "RADIO");
-    s_name   = mkLabel(&lv_font_montserrat_32, lv_color_hex(0xF2F4F8), 140, 300);
-    s_genre  = mkLabel(&lv_font_montserrat_18, lv_color_hex(0x9AA3B5), 232, 300);
-    s_status = mkLabel(&lv_font_montserrat_20, lv_color_hex(0x8A93A3), 276, 300);
+    s_name   = mkLabel(s_look.fBig, s_look.main, 140, 300);
+    s_genre  = mkLabel(s_look.fMid, s_look.soft, 232, 300);
+    s_status = mkLabel(s_look.fMid, offColor(), 276, 300);
 
     for (int i = 0; i < 9; ++i) {
         s_bar[i] = lv_obj_create(s_screen);
@@ -141,7 +156,7 @@ void radioview::init() {
         lv_obj_set_style_bg_opa(s_bar[i], LV_OPA_COVER, 0);
         lv_obj_set_style_radius(s_bar[i], 3, 0);
     }
-    s_hint = mkLabel(&lv_font_montserrat_14, lv_color_hex(0x5A6272), 404, 200);
+    s_hint = mkLabel(s_look.fSmall, s_look.dim, 404, 200);
 
     refresh();
     s_timer = lv_timer_create(timerCb, 100, nullptr);
@@ -150,6 +165,7 @@ void radioview::init() {
 lv_obj_t *radioview::screen() { return s_screen; }
 
 void radioview::onEnter() {
+    app_look::attach_art(s_screen, &s_plate, &s_glass);
     s_n = radio::count();
     if (s_sel >= s_n) s_sel = 0;
     s_playing = true;                 // opening the radio means "play it"
@@ -159,6 +175,7 @@ void radioview::onEnter() {
 }
 
 void radioview::onExit() {
+    app_look::release_art();
     s_playing = false;
     s_pending = false;
     radio::stop();
