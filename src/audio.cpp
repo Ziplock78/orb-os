@@ -521,6 +521,9 @@ bool audio_stream_write(const int16_t *stereo, size_t frames) {
     // Short wait, so a chime that holds the port for half a minute makes the radio drop what it
     // was holding and carry on after it rather than hang the decoder.
     if (xSemaphoreTake(s_i2sMu, pdMS_TO_TICKS(250)) != pdTRUE) return false;
+    // Cues switch the speaker amp on for themselves and off after; the stream has to as well,
+    // or the decoder runs happily into a muted speaker.
+    if (digitalRead(PIN_AUDIO_PA) == LOW) { digitalWrite(PIN_AUDIO_PA, HIGH); delay(8); }
     static int16_t out[512 * 2];
     const float g = s_muted ? 0.0f : (s_vol / 100.0f);
     size_t done = 0;
@@ -535,4 +538,11 @@ bool audio_stream_write(const int16_t *stereo, size_t frames) {
     return true;
 }
 
-void audio_stream_flush() { if (s_ok) i2s_zero_dma_buffer(I2S_PORT); }
+void audio_stream_flush() {
+    if (!s_ok) return;
+    i2s_zero_dma_buffer(I2S_PORT);
+    if (s_i2sMu && xSemaphoreTake(s_i2sMu, pdMS_TO_TICKS(50)) == pdTRUE) {   // not under a cue
+        digitalWrite(PIN_AUDIO_PA, LOW);                                        // amp off: no hiss
+        xSemaphoreGive(s_i2sMu);
+    }
+}
