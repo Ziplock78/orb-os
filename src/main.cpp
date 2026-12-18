@@ -723,6 +723,10 @@ static void loadSettings() {
 // g_proximityKm > 0 also pings (once) when any aircraft crosses into that radius.
 static void checkAudioEvents() {
     if (!audio_present() || !g_soundRadar) return;
+    // Aircraft are still TRACKED when the Flight Tracker is not on screen, so coming back to it
+    // does not announce every plane already overhead as new, but nothing sounds: a beep from a
+    // screen you are not looking at is a beep with nothing to look at.
+    const bool quiet = !g_radarViewActive;
     static std::set<std::string> seen, seenProx;
     static bool first = true;
     static uint32_t lastNew = 0;
@@ -738,14 +742,14 @@ static void checkAudioEvents() {
         // proximity: fire once, when an aircraft first crosses into the radius (any aircraft)
         if (g_proximityKm > 0.0f && d <= g_proximityKm) {
             nowProx.insert(hex);
-            if (!first && !seenProx.count(hex)) audio_play(AUDIO_ALERT);
+            if (!first && !seenProx.count(hex)) { if (!quiet) audio_play(AUDIO_ALERT); }
         }
 
         // new-in-range pings (on entry), gated by the alert mode
         if (isNew) {
-            if (emergency) { if (g_alertMode >= 1) audio_play(AUDIO_ALERT); }   // emergencies only / +new
+            if (emergency) { if (g_alertMode >= 1) { if (!quiet) audio_play(AUDIO_ALERT); } }   // emergencies only / +new
             else if (g_alertMode >= 2 && millis() - lastNew > 3000) {
-                audio_play(AUDIO_NEW);                                          // new contact (rate-limited)
+                { if (!quiet) audio_play(AUDIO_NEW); }                                        // new contact (rate-limited)
                 lastNew = millis();
             }
         }
