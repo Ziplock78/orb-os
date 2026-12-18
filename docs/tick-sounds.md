@@ -13,7 +13,7 @@ synthesised in `src/tick_synth.cpp`:
 | Grandfather | A low, slow pendulum tock. |
 | Quartz | A tiny electronic tick. |
 
-A theme that ships its own ticks overrides this choice; the device tick is the fallback for themes that do not. Pressing the row moves to the next and plays it at the tick level.
+Choosing any tick here overrides the theme's ticks; leave it on Off to keep the theme's own. Pressing the row moves to the next and plays it at the tick level.
 "Theme's own" overrides the theme's bank. It rides the existing **Tick level** setting and the
 same two-second settle and three-second fade-in the recorded ticks get.
 
