@@ -185,6 +185,9 @@ const char *host_chime_name(int) { return "Westminster"; }
 int  host_chime_index() { return 0; }
 void host_chime_set(int) {}
 void host_chime_preview(int) {}
+static int s_simTone = 0;
+const char *host_chime_tone_name() { static const char *n[] = { "Tube", "Rod", "Woodblock", "Industrial", "Bells" }; return n[s_simTone]; }
+void host_chime_tone_next() { s_simTone = (s_simTone + 1) % 5; }
 static bool s_simChimeQuarters = true;   // the simulator has no audio; this just lets Settings be exercised
 bool host_chime_quarters() { return s_simChimeQuarters; }
 bool host_chime_quarters_available() { return true; }

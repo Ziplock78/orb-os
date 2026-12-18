@@ -40,7 +40,8 @@
 #include "wind_notice.h"   // ...and the panel that asks for it
 #include "theme_audio.h"   // sounds a theme brings with it: wind.pcm, chime.pcm
 #include "tick_synth.h"    // the device's own tick sounds
-#include "chime_library.h" // every chime on the device, from flash and from every theme
+#include "chime_library.h"
+#include "chime_synth.h" // every chime on the device, from flash and from every theme
 #include "display.h"                  // M0: CO5300 + LVGL bring-up
 #include "lv_psram_alloc.h"           // [lvmem]: what the LVGL allocator holds, and where
 #include "imu_qmi8658.h"             // face-down sleep
@@ -678,6 +679,7 @@ static void loadSettings() {
     g_chimeVol         = p.getInt("chimeVol", 30);
     audio_set_tick_level(g_tickVol);
     audio_set_chime_level(g_chimeVol);
+    { Preferences tp; tp.begin("capsuleradar", true); chime_synth::setTone(tp.getInt("chimeTone", 0)); tp.end(); }
     g_muted            = p.getBool("mute", false);
     g_soundRadar       = p.getBool("sndRadar", false);
     g_soundChime       = p.getBool("sndChime", false);
@@ -1250,6 +1252,15 @@ bool host_chime_quarters_available() { return chime_library::selectedIsQuarterCh
 void host_chime_set_quarters(bool on) {
     g_chimeQuarters = on;
     Preferences p; p.begin("capsuleradar", false); p.putBool("chimeQtr", on); p.end();
+}
+// What the synthesised bells are struck on: Tube, Rod, Woodblock, Industrial Bells. One press
+// in Settings moves to the next and plays it, the same as Tick sound.
+const char *host_chime_tone_name() { return chime_synth::toneName(chime_synth::tone()); }
+void host_chime_tone_next() {
+    const int t = (chime_synth::tone() + 1) % chime_synth::TONE_COUNT;
+    chime_synth::setTone(t);
+    Preferences p; p.begin("capsuleradar", false); p.putInt("chimeTone", t); p.end();
+    if (audio_present()) audio_play_synth_chime(chime_synth::WESTMINSTER, 12, 1, true);   // the :15 phrase, in the new tone
 }
 void host_sound_preview_beep()  { if (audio_present()) audio_play(AUDIO_NEW); }
 

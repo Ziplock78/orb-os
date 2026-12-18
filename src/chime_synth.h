@@ -36,6 +36,13 @@ enum Style {
     STYLE_COUNT
 };
 
+// What the bells are struck on. The tune is the same; this is the material. TUBE is what the
+// synth always sounded like (a hung tubular chime) and stays the default.
+enum Tone { TONE_TUBE = 0, TONE_ROD, TONE_WOODBLOCK, TONE_INDUSTRIAL, TONE_BELLS, TONE_COUNT };
+const char *toneName(int tone);            // "Tube", "Rod", "Woodblock", "Industrial", "Bells"
+void        setTone(int tone);             // applies to every bell voice started afterwards
+int         tone();
+
 const char *styleName(int style);          // "Westminster", ... ; "" out of range
 bool        styleIsValid(int style);
 
