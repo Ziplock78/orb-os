@@ -24,6 +24,12 @@ struct WeatherSnapshot {
     int windDeg;
     WeatherDay days[4];
     int dayCount;
+    // Where this forecast is for, which time zone that is ("Europe/London", empty when the
+    // answer did not say) and how far it is from UTC right now, in seconds. The Orb's clock is
+    // kept right from these: tz_from_forecast() in main.cpp.
+    double lat, lon;
+    char zone[40];
+    long utcOffset;
 };
 
 void weather_store(const WeatherSnapshot &snapshot);

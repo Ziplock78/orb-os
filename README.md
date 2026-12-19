@@ -117,4 +117,4 @@ Adding or changing a screen? Read [`docs/adding-a-screen.md`](docs/adding-a-scre
 
 The Orb OS began as a fork of [Quique Tortosa's Capsule Radar](https://github.com/socquique/capsule-radar) and carries his copyright alongside Zion Brock's. See [`LICENSE`](LICENSE) for what came from where.
 
-Aircraft data from **adsb.lol** (ODbL) and fallback **[adsb.fi](https://adsb.fi)** (personal, non-commercial use). First location from **ip-api.com** and city search from **Open-Meteo**'s geocoding. Map data **© OpenStreetMap contributors**, ODbL, credited on the Orb's own About screen where it cannot be switched off. Headlines from **BBC**, **The Guardian** and **NASA** RSS.
+Aircraft data from **adsb.lol** (ODbL) and fallback **[adsb.fi](https://adsb.fi)** (personal, non-commercial use). First location from **ip-api.com**; city search, forecast and time zone from **Open-Meteo**. Map data **© OpenStreetMap contributors**, ODbL, credited on the Orb's own About screen where it cannot be switched off. Headlines from **BBC**, **The Guardian** and **NASA** RSS.

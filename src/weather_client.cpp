@@ -97,6 +97,11 @@ bool weather_fetch(double lat, double lon, WeatherSnapshot &out) {
         next.days[i].rainChance = rain[i] | 0;
     }
     next.dayCount = (int)count;
+    next.lat = lat;
+    next.lon = lon;
+    next.utcOffset = doc["utc_offset_seconds"] | 0L;
+    if (doc["utc_offset_seconds"].is<long>())
+        snprintf(next.zone, sizeof(next.zone), "%s", doc["timezone"] | "");
     next.valid = true;
     out = next;
     return true;

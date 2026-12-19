@@ -151,7 +151,8 @@ static const float RANGE_STEPS_KM[] = {10.0f, 20.0f, 30.0f, 50.0f, 100.0f};
 #define BRIGHTNESS_DEFAULT  200            // 0..255, panel brightness via cmd 0x51
 #define TZ_STR              "MST7"                        // POSIX TZ default: Arizona (UTC-7, no DST).
                                                           // Overridden at runtime by IP geolocation on
-                                                          // auto-locate (host_locate_current) and by the
+                                                          // auto-locate (host_locate_current), by Studio,
+                                                          // by the forecast (tz_from_forecast) and by the
                                                           // web config; this is just the out-of-box value.
 #define BRIGHTNESS_IDLE     25             // dimmed after no touch for IDLE_DIM_MS
 #define IDLE_DIM_MS         3600000UL      // default: dim the screen after 1 hour idle (Settings > Display)
