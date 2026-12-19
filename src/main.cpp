@@ -18,6 +18,7 @@
 #include "photo_client.h"
 #include "weather.h"
 #include "weather_client.h"
+#include "tz_db.h"           // time zone name -> its daylight saving rule
 #include "wx_radar.h"
 #include "wx_radar_client.h"
 #include "cloud_image.h"
@@ -189,12 +190,26 @@ static int g_sdUpCount = 0;
 static String                g_pendingSlug;
 static volatile uint32_t     g_applySlugAtMs = 0;                       // !=0: reboot when millis() reaches it (clean start after WiFi config)
 static String                g_tz = TZ_STR;                          // POSIX timezone (web-configurable, NVS); applied via configTzTime
+// WHICH zone that is, by name: "Europe/London". Every forecast for that zone keeps g_tz right,
+// see tz_from_forecast(). A forecast for another one leaves it alone, because Settings >
+// Location can point the scope at a city in another zone and that has never moved the clock.
+// Or, instead of a name:
+//   TZ_ASK      the next forecast says which: the network has just located the Orb, somebody asked
+//               for it on /legacy, or nothing was ever known
+//   TZ_STUDIO   Studio gave it the computer's own time. The next forecast that agrees names it
+//   TZ_BY_HAND  somebody picked it on /legacy. It stays until the Orb is located again
+//   ""          saved by a firmware that kept no names
+static String                g_tzName;
+static const char            TZ_ASK[]     = "ask";
+static const char            TZ_STUDIO[]  = "studio";
+static const char            TZ_BY_HAND[] = "by hand";
 // The name of wherever the Orb is, as the person who set it would say it ("Leeds, Utah").
 // Beside g_tz because it is loaded in the same block and for the same reason: both are what
 // a position MEANS rather than the position itself. Empty until something names it, which is
 // the honest state for a device handed bare coordinates. THEME_CAPS 54.
 static String                g_locName;
 static volatile bool         g_weatherDirty = false;
+static volatile bool         g_weatherRequery = false;  // the Orb was moved: its forecast is for the old place
 static volatile bool         g_wxRadarDirty = false;
 static volatile bool         g_wxAnimDirty = false;      // new Weather app: frame set ready
 static volatile bool         g_cloudImageDirty = false;
@@ -204,26 +219,24 @@ static volatile bool         g_tickerDirty = false;     // quotes: a fresh set i
 // Web-selectable time zones (label + POSIX TZ). The <option> value is the index; the save
 // handler maps it back to the POSIX string stored in NVS and used by configTzTime at boot.
 // (Index avoids putting POSIX strings with '<>' / ',' into HTML attributes.)
-// offMin = standard (winter) UTC offset in minutes; dst = 1 if the zone observes DST.
-// The web page uses these to auto-pick the visitor's zone from their browser clock.
-static const struct { const char *label; const char *tz; int offMin; int dst; } TZOPTS[] = {
-    {"UTC",                      "UTC0",                              0, 0},
-    {"London / Lisbon",          "GMT0BST,M3.5.0/1,M10.5.0",          0, 1},
-    {"Madrid / Paris / Berlin",  "CET-1CEST,M3.5.0,M10.5.0/3",       60, 1},
-    {"Athens / Helsinki",        "EET-2EEST,M3.5.0/3,M10.5.0/4",     120, 1},
-    {"New York (US Eastern)",    "EST5EDT,M3.2.0,M11.1.0",          -300, 1},
-    {"Chicago (US Central)",     "CST6CDT,M3.2.0,M11.1.0",          -360, 1},
-    {"Denver (US Mountain)",     "MST7MDT,M3.2.0,M11.1.0",          -420, 1},
-    {"Phoenix (Arizona)",        "MST7",                            -420, 0},
-    {"Los Angeles (US Pacific)", "PST8PDT,M3.2.0,M11.1.0",          -480, 1},
-    {"Anchorage (Alaska)",       "AKST9AKDT,M3.2.0,M11.1.0",        -540, 1},
-    {"Honolulu (Hawaii)",        "HST10",                           -600, 0},
-    {"Argentina / Brazil (E)",   "<-03>3",                          -180, 0},
-    {"India (IST)",              "<+0530>-5:30",                     330, 0},
-    {"China / Singapore",        "<+08>-8",                          480, 0},
-    {"Japan / Korea",            "JST-9",                            540, 0},
-    {"Sydney (AU Eastern)",      "AEST-10AEDT,M10.1.0,M4.1.0/3",     600, 1},
-    {"Auckland (NZ)",            "NZST-12NZDT,M9.5.0,M4.1.0/3",      720, 1},
+static const struct { const char *label; const char *tz; } TZOPTS[] = {
+    {"UTC",                      "UTC0"},
+    {"London / Lisbon",          "GMT0BST,M3.5.0/1,M10.5.0"},
+    {"Madrid / Paris / Berlin",  "CET-1CEST,M3.5.0/2,M10.5.0/3"},   // the 2 is for older releases: see gen_tz_db.py
+    {"Athens / Helsinki",        "EET-2EEST,M3.5.0/3,M10.5.0/4"},
+    {"New York (US Eastern)",    "EST5EDT,M3.2.0,M11.1.0"},
+    {"Chicago (US Central)",     "CST6CDT,M3.2.0,M11.1.0"},
+    {"Denver (US Mountain)",     "MST7MDT,M3.2.0,M11.1.0"},
+    {"Phoenix (Arizona)",        "MST7"},
+    {"Los Angeles (US Pacific)", "PST8PDT,M3.2.0,M11.1.0"},
+    {"Anchorage (Alaska)",       "AKST9AKDT,M3.2.0,M11.1.0"},
+    {"Honolulu (Hawaii)",        "HST10"},
+    {"Argentina / Brazil (E)",   "<-03>3"},
+    {"India (IST)",              "<+0530>-5:30"},
+    {"China / Singapore",        "<+08>-8"},
+    {"Japan / Korea",            "JST-9"},
+    {"Sydney (AU Eastern)",      "AEST-10AEDT,M10.1.0,M4.1.0/3"},
+    {"Auckland (NZ)",            "NZST-12NZDT,M9.5.0,M4.1.0/3"},
 };
 static const int TZOPTS_N = sizeof(TZOPTS) / sizeof(TZOPTS[0]);
 
@@ -455,7 +468,8 @@ static void adsb_task(void*) {
                 }
             }
             // Forecasts change slowly. Fetch only after the live ADS-B poll has had priority.
-            if ((int32_t)(nowMs - nextWeatherAt) >= 0) {
+            if (g_weatherRequery || (int32_t)(nowMs - nextWeatherAt) >= 0) {
+                g_weatherRequery = false;    // before the location is read: a move meanwhile asks again
                 Serial.printf("[weather] fetching %.5f, %.5f...\n",
                               g_settings.homeLat, g_settings.homeLon);
                 WeatherSnapshot forecast;
@@ -695,9 +709,17 @@ static void loadSettings() {
                               // (tier 0). Zoom is gone (see weather_press_cycle), so this is
                               // pinned to 0 regardless of any old saved "wxZoom2" value.
     g_tz               = p.getString("tz", TZ_STR);
-    // Migrate off the old forked-in Spain default so a device that has it saved (from
-    // before the default changed) still lands on local time. Re-locating overwrites this.
-    if (g_tz == "CET-1CEST,M3.5.0,M10.5.0/3") g_tz = TZ_STR;
+    // "name=zone". An older firmware, put back on for a while, writes "tz" and knows nothing of
+    // this, so the name only counts while the zone beside it is still the one in use.
+    const String named = p.getString("tzName", "");
+    const int    eq    = named.indexOf('=');
+    if (eq >= 0 && named.substring(eq + 1) == g_tz) g_tzName = named.substring(0, eq);
+    // Nothing saved is nobody's choice. The old Spain default is asked about too. It used to be
+    // turned into Arizona here, and so was everybody who had picked Madrid, Paris or Berlin.
+    else if (!p.isKey("tz") || g_tz == "CET-1CEST,M3.5.0,M10.5.0/3") g_tzName = TZ_ASK;
+    // The rule in this firmware's table may be newer than the one that was saved.
+    const tz_db::Zone *zone = tz_db::find(g_tzName.c_str());
+    if (zone && strchr(g_tz.c_str(), ',')) g_tz = zone->posix;
     g_bigText          = p.getBool("bigtext", false);
     g_chimeIdx         = p.getInt("chimeIdx", 0);
     // What this place is CALLED. Every path that sets a location already learns a name:
@@ -1046,6 +1068,7 @@ static void apply_location_live(double lat, double lon) {
     // stale/zero g_requeryKm and fetches 0 aircraft.
     g_requeryKm = queryRadiusKm();
     g_requery = true;
+    g_weatherRequery = true;
 }
 
 // Forget that a location was ever established, and nothing else. Debug channel only
@@ -1237,10 +1260,9 @@ void host_recents_add(const char *name, double lat, double lon);   // defined be
 // can fall back to something else instead of getting stuck waiting for a reboot that
 // isn't coming.
 // Build a POSIX TZ string (fixed offset, no DST) from a UTC offset in seconds, as ip-api's
-// "offset" field reports it. Correct year-round for zones that don't observe DST (Arizona,
-// most of Asia); for DST zones it's correct as of when the device located and drifts an
-// hour after the next DST change until it re-locates. Fixed-offset because deriving proper
-// POSIX DST rules would need a full timezone database the device doesn't carry.
+// "offset" field reports it. Right all year where the clocks never change (Arizona, most of
+// Asia) and an hour out after the next change anywhere else, which was issue #27. There it
+// only holds the clock until a forecast names the zone and tz_db.h has the rule.
 static void posix_tz_from_offset(long offsetSec, char *out, size_t n) {
     const long offMin  = offsetSec / 60;    // minutes east of UTC (Arizona: -420)
     const long westMin = -offMin;           // POSIX offset field is positive west of UTC
@@ -1249,6 +1271,86 @@ static void posix_tz_from_offset(long offsetSec, char *out, size_t n) {
     const int wh = (int)(westMin / 60),       wm = (int)(labs(westMin) % 60);
     if (aM == 0) snprintf(out, n, "<%c%02d>%d", sign, aH, wh);
     else         snprintf(out, n, "<%c%02d%02d>%d:%02d", sign, aH, aM, wh, wm);
+}
+
+// Write the clock's zone down, with its name (see g_tzName and loadSettings). False when NVS
+// would not take it.
+static bool tz_save(Preferences &p, const String &zone, const String &name) {
+    return p.putString("tz", zone) && p.putString("tzName", name + "=" + zone);
+}
+
+// Use this zone from now on, and remember it. UI thread.
+static void tz_set(const String &zone, const char *name) {
+    g_tz = zone;
+    g_tzName = name;
+    Preferences p;
+    p.begin("capsuleradar", false);
+    if (!tz_save(p, g_tz, g_tzName)) Serial.println("[tz] NOT SAVED: the settings store refused it");
+    p.end();
+    setenv("TZ", g_tz.c_str(), 1);
+    tzset();
+}
+
+// Seconds east of UTC at this moment, by the clock's own zone.
+static long tz_offset_now() {
+    const time_t now = time(nullptr);
+    struct tm l, g;
+    localtime_r(&now, &l);
+    gmtime_r(&now, &g);
+    const int days = l.tm_year != g.tm_year ? l.tm_year - g.tm_year : l.tm_yday - g.tm_yday;
+    return days * 86400L + (l.tm_hour - g.tm_hour) * 3600L + (l.tm_min - g.tm_min) * 60L;
+}
+
+// The Orb has just been located, by the network or by Studio, and this is how far that place is
+// from UTC. It holds the clock until the next forecast names the zone. A clock that shows that
+// offset already keeps what it has: a rule knows the next change and an offset does not.
+//
+// by is TZ_ASK or TZ_STUDIO, because the two are not equally good. The network's offset is out of
+// date in places (an hour in Vancouver, December 2026). Studio's is the computer's own clock,
+// which is right even when the computer misjudges where it is.
+static void tz_located(const char *by, long offsetSec) {
+    char tz[24];
+    posix_tz_from_offset(offsetSec, tz, sizeof(tz));
+    tz_set(tz_offset_now() == offsetSec ? g_tz : String(tz), by);
+    Serial.printf("[tz] located by %s, offset %lds -> %s\n",
+                  by == TZ_STUDIO ? "Studio" : "the network", offsetSec, g_tz.c_str());
+}
+
+// Keep the clock right, from a forecast that has just arrived. UI thread.
+//
+// The zone's rule comes out of tz_db.h and knows every clock change to come. The forecast's own
+// offset checks it, because countries change their rules (three Canadian provinces did in 2026)
+// and a table in flash cannot know. When the two disagree the clock goes by the offset, and the
+// rule gets another try when that stops being right.
+//
+// noinline: called from one place, it would become part of loop(), and its copy of the forecast
+// would sit on that stack all the time.
+__attribute__((noinline))
+static void tz_from_forecast() {
+    WeatherSnapshot w;
+    struct tm t;
+    if (!weather_get(w) || !w.zone[0] || !orb_local_time(&t)) return;   // the next one will do
+    if (w.lat != g_settings.homeLat || w.lon != g_settings.homeLon) return;   // the Orb has moved since
+    // 0,0 is nowhere. Not g_locationSet: /legacy saves 0,0 when nobody moved its pin.
+    if (w.lat == HOME_LAT_DEFAULT && w.lon == HOME_LON_DEFAULT) return;
+
+    const tz_db::Zone *zone  = tz_db::find(w.zone);
+    const long         shown = tz_offset_now();
+    if (g_tzName == w.zone && shown == w.utcOffset) return;                   // right already
+
+    // Is this forecast about the clock's own zone? If not, the clock is not ours to move.
+    const bool ours = g_tzName == w.zone || g_tzName == TZ_ASK
+                   || (g_tzName == TZ_STUDIO && shown == w.utcOffset)
+                   || (!g_tzName.length() && tz_db::could_be(g_tz.c_str(), shown, zone, w.utcOffset));
+    if (!ours) {
+        Serial.printf("[tz] staying on %s: the forecast is for %s\n", g_tz.c_str(), w.zone);
+        return;
+    }
+    char bare[24];
+    posix_tz_from_offset(w.utcOffset, bare, sizeof(bare));
+    tz_set(zone ? zone->posix : bare, w.zone);
+    if (tz_offset_now() != w.utcOffset) tz_set(bare, w.zone);   // the table is behind the law
+    Serial.printf("[tz] %s: %s\n", w.zone, g_tz.c_str());
 }
 
 // Ask the network where it is. ONE copy of the lookup, shared by the two callers below,
@@ -1288,16 +1390,7 @@ static bool ip_lookup_location(double &lat, double &lon) {
     }
     // Derive + persist the timezone, so the clock reads local wherever this landed.
     const long off = doc["offset"] | 0x7FFFFFFFL;
-    if (off != 0x7FFFFFFFL && off >= -50400 && off <= 50400) {
-        char tz[24];
-        posix_tz_from_offset(off, tz, sizeof(tz));
-        g_tz = tz;
-        Preferences p;
-        p.begin("capsuleradar", false);
-        p.putString("tz", tz);
-        p.end();
-        Serial.printf("[locate] tz offset %lds -> %s\n", off, tz);
-    }
+    if (off != 0x7FFFFFFFL && off >= -50400 && off <= 50400) tz_located(TZ_ASK, off);
     lat = la; lon = lo;
     return true;
 }
@@ -1321,20 +1414,9 @@ void host_set_location_from_studio(const char *name, double lat, double lon,
                                    long tzOffsetSec, bool haveTz) {
     if (name && name[0]) { host_recents_add(name, lat, lon); persist_location_name(name); }
     // The browser's own timezone, which beats the IP lookup's guess for the same reason the
-    // position does. Stored the same way and in the same format; the clock reads local from
-    // the next second, with no restart, because tzset() is all that stands behind it.
-    if (haveTz && tzOffsetSec >= -50400 && tzOffsetSec <= 50400) {
-        char tz[24];
-        posix_tz_from_offset(tzOffsetSec, tz, sizeof(tz));
-        g_tz = tz;
-        Preferences p;
-        p.begin("capsuleradar", false);
-        p.putString("tz", tz);
-        p.end();
-        setenv("TZ", g_tz.c_str(), 1);
-        tzset();
-        Serial.printf("[studio] tz offset %lds -> %s\n", tzOffsetSec, tz);
-    }
+    // position does. The clock reads local from the next second, with no restart, because
+    // tzset() is all that stands behind it, and a forecast for the new place is on its way.
+    if (haveTz && tzOffsetSec >= -50400 && tzOffsetSec <= 50400) tz_located(TZ_STUDIO, tzOffsetSec);
     persist_location(lat, lon);
     apply_location_live(lat, lon);
     Serial.printf("[studio] location set to %.5f,%.5f%s%s\n", lat, lon,
@@ -1840,11 +1922,14 @@ static void handleLegacyConfig() {
         snprintf(o, sizeof(o), "<option value=%.3f%s>%s</option>", pkm, sel ? " selected" : "", lbl);
         popts += o;
     }
-    String tzopts;   // time-zone dropdown (value = index into TZOPTS; mapped to POSIX TZ on save)
+    // time-zone dropdown (value = index into TZOPTS; mapped to POSIX TZ on save). The browser
+    // always sends an entry, and this page is saved for other reasons too, so it opens on the one
+    // that changes nothing, or on the zone somebody picked here.
+    String tzopts = "<option value=-2>As it is now</option><option value=-1>From the center point</option>";
     for (int i = 0; i < TZOPTS_N; ++i) {
         char o[128];
-        snprintf(o, sizeof(o), "<option value=%d data-off=%d data-dst=%d%s>%s</option>",
-                 i, TZOPTS[i].offMin, TZOPTS[i].dst, g_tz == TZOPTS[i].tz ? " selected" : "", TZOPTS[i].label);
+        snprintf(o, sizeof(o), "<option value=%d%s>%s</option>",
+                 i, g_tzName == TZ_BY_HAND && g_tz == TZOPTS[i].tz ? " selected" : "", TZOPTS[i].label);
         tzopts += o;
     }
     static const size_t BUFSZ = 10240;
@@ -1970,22 +2055,14 @@ static void handleLegacyConfig() {
         "function ro(v){fetch('/rotate?v='+v+'&save=1')}"
         "function u(v){fetch('/units?v='+v+'&save=1')}"
         "function al(v){fetch('/alerts?mode='+v+'&save=1')}"
-        "function px(v){fetch('/alerts?prox='+v+'&save=1')}"
-        // auto-pick the visitor's time zone from their browser clock (only if they haven't set one)
-        "var TZSET=%d;(function(){if(TZSET)return;"
-        "var d=new Date(),j=new Date(d.getFullYear(),0,1).getTimezoneOffset(),"
-        "u=new Date(d.getFullYear(),6,1).getTimezoneOffset(),o=-Math.max(j,u),s=(j!=u)?1:0,"
-        "e=document.querySelector('select[name=tz]'),b=-1,i;"
-        "for(i=0;i<e.options.length;i++){if(+e.options[i].dataset.off===o&&+e.options[i].dataset.dst===s){b=i;break;}}"
-        "if(b<0)for(i=0;i<e.options.length;i++){if(+e.options[i].dataset.off===o){b=i;break;}}"
-        "if(b>=0)e.selectedIndex=b;})();</script></body></html>",
+        "function px(v){fetch('/alerts?prox='+v+'&save=1')}</script></body></html>",
         g_settings.homeLat, g_settings.homeLon, ropts.c_str(), topts.c_str(),
         tzopts.c_str(),
         g_brightnessDay, iopts.c_str(), g_showSweep ? "checked" : "",
         g_showAirports ? "checked" : "", g_hideGround ? "checked" : "", maopts.c_str(), g_milOnly ? "checked" : "",
         tlopts.c_str(), mxopts.c_str(), g_bigText ? "checked" : "", g_rotation, uopts.c_str(),
         g_volume, g_muted ? "checked" : "", aopts.c_str(), popts.c_str(),
-        g_settings.homeLat, g_settings.homeLon, (g_tz == TZ_STR ? 0 : 1));
+        g_settings.homeLat, g_settings.homeLon);
     g_web.send(200, "text/html", buf);
 }
 
@@ -2029,7 +2106,13 @@ static void handleSave() {
     if (g_web.hasArg("theme")) p.putInt("theme", g_web.arg("theme").toInt());
     if (g_web.hasArg("tz")) {
         const int i = g_web.arg("tz").toInt();
-        if (i >= 0 && i < TZOPTS_N) p.putString("tz", TZOPTS[i].tz);
+        if (i >= 0 && i < TZOPTS_N) {
+            const bool ok = tz_save(p, TZOPTS[i].tz, TZ_BY_HAND);
+            Serial.printf("[web] save: zone %s by hand%s\n", TZOPTS[i].label, ok ? "" : ", NOT SAVED");
+        } else if (i == -1) {
+            const bool ok = tz_save(p, g_tz, TZ_ASK);
+            Serial.printf("[web] save: zone from the next forecast%s\n", ok ? "" : ", NOT SAVED");
+        }
     }
     p.end();
     // The warning that used to be built here is gone with the thing it warned about. A
@@ -3805,6 +3888,7 @@ void loop() {
     if (g_weatherDirty) {
         g_weatherDirty = false;
         ui_on_data_updated();
+        tz_from_forecast();
     }
     // Headlines arrived on core 0; the labels are LVGL objects and may only be written
     // here. Cheap enough to do whether or not the screen is showing: it is five short
