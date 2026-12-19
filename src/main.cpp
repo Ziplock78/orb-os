@@ -39,7 +39,9 @@
 #include "clock_wind.h"    // the clock's virtual mainspring, THEME_CAPS 37
 #include "wind_notice.h"   // ...and the panel that asks for it
 #include "theme_audio.h"   // sounds a theme brings with it: wind.pcm, chime.pcm
-#include "chime_library.h" // every chime on the device, from flash and from every theme
+#include "tick_synth.h"    // the device's own tick sounds
+#include "chime_library.h"
+#include "chime_synth.h" // every chime on the device, from flash and from every theme
 #include "display.h"                  // M0: CO5300 + LVGL bring-up
 #include "lv_psram_alloc.h"           // [lvmem]: what the LVGL allocator holds, and where
 #include "imu_qmi8658.h"             // face-down sleep
@@ -115,6 +117,7 @@ static bool                  g_muted  = false;                       // mute ale
 static int                   g_chimeIdx = 0;                         // selected chime (Settings/NVS)
 static bool                  g_soundRadar = false;                   // on-device: radar pings on/off
 static bool                  g_soundChime = false;                   // on-device: top-of-hour clock chime
+static bool                  g_chimeQuarters = true;                 // quarter-hour chimes too (synthesised tunes only)
 static int                   g_alertMode = 2;                        // 0=off 1=emergencies 2=new+emergencies (web/NVS)
 static float                 g_proximityKm = 0.0f;                   // proximity alert radius, km (0=off) (web/NVS)
 static uint32_t              g_idleDimMs = IDLE_DIM_MS;              // dim after this idle time (0 = never)
@@ -676,6 +679,7 @@ static void loadSettings() {
     g_chimeVol         = p.getInt("chimeVol", 30);
     audio_set_tick_level(g_tickVol);
     audio_set_chime_level(g_chimeVol);
+    { Preferences tp; tp.begin("capsuleradar", true); chime_synth::setTone(tp.getInt("chimeTone", 0)); tp.end(); }
     g_muted            = p.getBool("mute", false);
     g_soundRadar       = p.getBool("sndRadar", false);
     g_soundChime       = p.getBool("sndChime", false);
@@ -700,6 +704,8 @@ static void loadSettings() {
     if (g_tz == "CET-1CEST,M3.5.0,M10.5.0/3") g_tz = TZ_STR;
     g_bigText          = p.getBool("bigtext", false);
     g_chimeIdx         = p.getInt("chimeIdx", 0);
+    g_chimeQuarters    = p.getBool("chimeQtr", true);
+    tick_synth::set(p.getInt("tickSnd", 0));   // 0 = the theme's own, so nothing changes until chosen
     // What this place is CALLED. Every path that sets a location already learns a name:
     // the Settings search, a Studio setloc, and the IP lookup all hand one to
     // host_recents_add(). Until now it was thrown away the moment the position was saved,
@@ -719,6 +725,10 @@ static void loadSettings() {
 // g_proximityKm > 0 also pings (once) when any aircraft crosses into that radius.
 static void checkAudioEvents() {
     if (!audio_present() || !g_soundRadar) return;
+    // Aircraft are still TRACKED when the Flight Tracker is not on screen, so coming back to it
+    // does not announce every plane already overhead as new, but nothing sounds: a beep from a
+    // screen you are not looking at is a beep with nothing to look at.
+    const bool quiet = !g_radarViewActive;
     static std::set<std::string> seen, seenProx;
     static bool first = true;
     static uint32_t lastNew = 0;
@@ -734,14 +744,14 @@ static void checkAudioEvents() {
         // proximity: fire once, when an aircraft first crosses into the radius (any aircraft)
         if (g_proximityKm > 0.0f && d <= g_proximityKm) {
             nowProx.insert(hex);
-            if (!first && !seenProx.count(hex)) audio_play(AUDIO_ALERT);
+            if (!first && !seenProx.count(hex)) { if (!quiet) audio_play(AUDIO_ALERT); }
         }
 
         // new-in-range pings (on entry), gated by the alert mode
         if (isNew) {
-            if (emergency) { if (g_alertMode >= 1) audio_play(AUDIO_ALERT); }   // emergencies only / +new
+            if (emergency) { if (g_alertMode >= 1) { if (!quiet) audio_play(AUDIO_ALERT); } }   // emergencies only / +new
             else if (g_alertMode >= 2 && millis() - lastNew > 3000) {
-                audio_play(AUDIO_NEW);                                          // new contact (rate-limited)
+                { if (!quiet) audio_play(AUDIO_NEW); }                                        // new contact (rate-limited)
                 lastNew = millis();
             }
         }
@@ -888,6 +898,13 @@ static void radar_show_home_custom() {
     radar_show_home();
     radar::knobEnter();   // re-attach style + land in the default view (knob released)
     g_radarViewActive = true;    // adsb_task may now poll; see g_radarViewActive above
+}
+// Push the knob on the clock: ring the chime for the quarter that last struck (:00 :15 :30
+// :45), so you can hear it on demand. Honours mute like any real chime.
+static void clock_press_chime() {
+    struct tm ti;
+    if (!orb_local_time(&ti) || !audio_present()) return;
+    chime_library::playAt(ti.tm_hour, ti.tm_min / 15);
 }
 static void radar_turn_select(int delta) { radar::knobTurn(delta); }
 static void radar_press_custom_or_theme() { radar::knobPress(); }
@@ -1199,6 +1216,33 @@ void host_set_chime_volume(int v, bool save) {
     audio_set_chime_level(g_chimeVol);
     if (save) { Preferences p; p.begin("capsuleradar", false); p.putInt("chimeVol", g_chimeVol); p.end(); }
 }
+// The clock's tick sound. Cycles through the styles rather than opening a picker: it is six
+// short options and each one is heard the moment it is chosen, which is all a picker is for.
+const char *host_tick_sound_name() { return tick_synth::styleName(tick_synth::get()); }
+void host_tick_sound_next() {
+    const int next = (tick_synth::get() + 1) % tick_synth::STYLE_COUNT;
+    tick_synth::set(next);
+    Preferences p; p.begin("capsuleradar", false); p.putInt("tickSnd", next); p.end();
+    // A few seconds of it, six ticks half a second apart, so the choice can actually be judged.
+    // Ignores mute, like every preview, and plays at no less than half level.
+    static int16_t *pv = nullptr;
+    const size_t SPACING = 16000 / tick_synth::beatsPerSecond(tick_synth::get()) , BEATS = 3 * tick_synth::beatsPerSecond(tick_synth::get()), FR = 16000 * 3;
+    if (!pv) pv = (int16_t *)heap_caps_malloc(FR * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    if (!pv) return;
+    memset(pv, 0, FR * 2 * sizeof(int16_t));
+    bool any = false;
+    for (size_t b = 0; b < BEATS; ++b) {
+        size_t n = 0;
+        const uint8_t *pcm = tick_synth::next(n);
+        if (!pcm) break;
+        size_t fr = n / 4; if (fr > SPACING) fr = SPACING;
+        memcpy(pv + b * SPACING * 2, pcm, fr * 4);
+        any = true;
+    }
+    if (!any) return;
+    const int lvl = audio_tick_level() > 50 ? audio_tick_level() : 50;
+    audio_play_pcm((const uint8_t *)pv, FR * 4, true, lvl);
+}
 bool host_sound_radar() { return g_soundRadar; }
 void host_sound_set_radar(bool on) {
     g_soundRadar = on;
@@ -1209,7 +1253,30 @@ void host_sound_set_chime(bool on) {
     g_soundChime = on;
     Preferences p; p.begin("capsuleradar", false); p.putBool("sndChime", on); p.end();
 }
-void host_sound_preview_chime() { if (audio_present()) audio_play(AUDIO_CHIME); }
+void host_sound_preview_chime() {
+    if (!audio_present()) return;
+    // A synthesised tune previews as itself. The flash recording is what AUDIO_CHIME means, and
+    // playing it when somebody has picked Whittington would be a preview of the wrong clock.
+    if (chime_library::selectedIsQuarterChime()) chime_library::preview(chime_library::selected());
+    else audio_play(AUDIO_CHIME);
+}
+// Quarter-hour chimes. Only the synthesised tunes can do them, because a recording is one fixed
+// clip; with a recording selected this setting has nothing to act on, and Settings says so.
+bool host_chime_quarters() { return g_chimeQuarters; }
+bool host_chime_quarters_available() { return chime_library::selectedIsQuarterChime(); }
+void host_chime_set_quarters(bool on) {
+    g_chimeQuarters = on;
+    Preferences p; p.begin("capsuleradar", false); p.putBool("chimeQtr", on); p.end();
+}
+// What the synthesised bells are struck on: Tube, Rod, Woodblock, Industrial Bells. One press
+// in Settings moves to the next and plays it, the same as Tick sound.
+const char *host_chime_tone_name() { return chime_synth::toneName(chime_synth::tone()); }
+void host_chime_tone_next() {
+    const int t = (chime_synth::tone() + 1) % chime_synth::TONE_COUNT;
+    chime_synth::setTone(t);
+    Preferences p; p.begin("capsuleradar", false); p.putInt("chimeTone", t); p.end();
+    if (audio_present()) audio_play_synth_chime(chime_synth::WESTMINSTER, 12, 1, true);   // the :15 phrase, in the new tone
+}
 void host_sound_preview_beep()  { if (audio_present()) audio_play(AUDIO_NEW); }
 
 // The chime picker (Settings > Sound > Chime sound), now spanning every theme on the card as
@@ -2911,7 +2978,7 @@ void setup() {
     // The Clock stays built for ever. It is registered eagerly, which app_shell treats as
     // pinned: it is the screen people come back to, and a rebuild would be felt there more
     // than anywhere else. See the residency note in app_shell.h.
-    app_shell::add(clockview::screen(), theme_style::names().clock, nullptr, nullptr, false, clockview::onEnter, clockview::onExit, !theme_style::apps().clock);
+    app_shell::add(clockview::screen(), theme_style::names().clock, clock_press_chime, nullptr, false, clockview::onEnter, clockview::onExit, !theme_style::apps().clock);
     app_shell::add(radarScreen, theme_style::names().flight, radar_press_custom_or_theme, radar_turn_select, false, radar_show_home_custom, radar_exit_release_style, !theme_style::apps().flight);
 #if !APPS_LAUNCH_ONE
     app_shell::add(radarScreen, theme_style::names().weather,  weather_press_cycle, nullptr, false, radar_show_weather, radar_hide_weather, !theme_style::apps().weather);
@@ -3933,11 +4000,17 @@ void loop() {
             char date[20];
             strftime(date, sizeof(date), "%d %b %Y", &ti);   // e.g. "08 Jun 2026"
             ui_set_date(date);
-            // Top-of-hour clock chime (once per hour change; not at boot).
-            static int lastChimeHour = -1;
-            if (lastChimeHour < 0) lastChimeHour = ti.tm_hour;
-            else if (ti.tm_hour != lastChimeHour) {
-                lastChimeHour = ti.tm_hour;
+            // Clock chime: once per quarter-hour change, not at boot. `slot` counts quarters
+            // since midnight, so a change of slot is a quarter having struck and the low two
+            // bits say which: 0 is the top of the hour, 1/2/3 are :15 :30 :45. Quarters only
+            // sound for the synthesised tunes and only when the toggle is on; the hour is what
+            // this branch always did.
+            static int lastChimeSlot = -1;
+            const int slot = ti.tm_hour * 4 + ti.tm_min / 15;
+            if (lastChimeSlot < 0) lastChimeSlot = slot;
+            else if (slot != lastChimeSlot) {
+                lastChimeSlot = slot;
+                const int quarter = slot & 3;
                 // Whatever is selected in Settings, from flash or from any theme on the
                 // card. Not the worn theme's own chime: see the note on host_chime_count().
                 //
@@ -3953,7 +4026,10 @@ void loop() {
                 // A limitation, deliberately taken, rather than a lock hoping to be enough.
                 const bool onClock = !app_shell::browsing()
                                   && app_shell::index() == app_shell::APP_CLOCK;
-                if (g_soundChime && onClock && audio_present()) chime_library::playSelected();
+                const bool wanted = quarter == 0
+                    || (g_chimeQuarters && chime_library::selectedIsQuarterChime());
+                if (g_soundChime && onClock && wanted && audio_present())
+                    chime_library::playAt(ti.tm_hour, quarter);
             }
         }
         const bool wifiUp = (WiFi.status() == WL_CONNECTED);

@@ -37,4 +37,12 @@ void        preview(int idx);   // play one now, ignoring mute, for the picker
 // The hour. Plays whatever is selected, from flash or from the card.
 void playSelected();
 
+// The quarter hours. A recording is one fixed clip, so it can only mark the hour; a
+// synthesised tune (Westminster, Whittington, St Michael's, Winchester, Cuckoo) can mark every
+// quarter and count the hour. `selectedIsQuarterChime()` says which kind is selected, and
+// playAt() plays quarter 0 (the hour, with `hour24` strikes) or 1/2/3 (:15 :30 :45). For a
+// recording, playAt(.., 0) is playSelected() and the quarters stay silent.
+bool selectedIsQuarterChime();
+void playAt(int hour24, int quarter);
+
 }  // namespace chime_library
