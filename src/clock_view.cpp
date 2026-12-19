@@ -1354,8 +1354,9 @@ static void blit_upright(const uint8_t *src, int sw, int sh, int pivotX, int piv
 static void blend_custom_hand(const uint8_t *src, int sw, int sh, int pivotX, int pivotY, float cx, float cy, float angleDeg, int blend) {
     if (!src || !s_buf) return;
     // The static layers (kinds 3 and 4) are always here, and a hand passing 12 lands here
-    // for one frame, which is free.
-    if (fabsf(angleDeg) < 0.01f && cx == floorf(cx) && cy == floorf(cy)) {
+    // for one frame, which is free. Not while a hand layer is being built: blit_upright knows
+    // only the canvas, and a layer built on the hour was left without its hands.
+    if (!s_layTarget && fabsf(angleDeg) < 0.01f && cx == floorf(cx) && cy == floorf(cy)) {
         blit_upright(src, sw, sh, pivotX, pivotY, (int)cx, (int)cy, blend);
         return;
     }
