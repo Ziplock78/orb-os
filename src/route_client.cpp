@@ -10,8 +10,6 @@
 #include <string.h>
 #include <time.h>   // route-cache TTL
 
-#define ROUTE_CACHE_MAX 200   // wrap the cache before it can crowd NVS
-
 // strip spaces -> a valid NVS key (callsigns are <= 8 chars)
 static void route_key(const char *callsign, char *out, size_t on) {
     size_t j = 0;
@@ -22,10 +20,24 @@ static void route_key(const char *callsign, char *out, size_t on) {
 
 #define ROUTE_FMT_VER 2   // bump to invalidate cached routes when the label format changes
 
+// ROUTES MUST NEVER CROWD OUT THE SETTINGS. They share 20 KB of NVS: five pages of 126 entries,
+// one of which NVS keeps for itself. Every flight somebody looks at takes two entries and stays.
+// This used to start over at 200 flights, but the store is full after about a hundred. From then
+// on a new place, theme or WiFi password is gone at the next restart, often the brightness too,
+// and nothing says so. So ask the store what is left, and start over while that is still a whole
+// page. The page NVS keeps counts as free: hence two.
+#define ROUTE_LEAVE_FREE (2 * 126)
+
+static void route_cache_make_room(Preferences &p) {
+    if (p.getUChar("__v", 0) == ROUTE_FMT_VER && p.freeEntries() >= ROUTE_LEAVE_FREE) return;
+    p.clear();
+    p.putUChar("__v", ROUTE_FMT_VER);
+}
+
 void route_cache_begin() {
     Preferences p;
     if (!p.begin("routes", false)) return;
-    if (p.getUChar("__v", 0) != ROUTE_FMT_VER) { p.clear(); p.putUChar("__v", ROUTE_FMT_VER); }
+    route_cache_make_room(p);   // an Orb that is full already gets its storage back here
     p.end();
 }
 
@@ -61,10 +73,9 @@ void route_cache_put(const char *callsign, const char *from, const char *to) {
     if (!key[0]) return;
     Preferences p;
     if (!p.begin("routes", false)) return;
-    int n = p.getInt("__n", 0);
-    if (n >= ROUTE_CACHE_MAX) { p.clear(); n = 0; }   // wrap to bound NVS usage
+    route_cache_make_room(p);
     String v = String((uint32_t)time(nullptr)) + "|" + String(from ? from : "") + "|" + String(to ? to : "");
-    if (p.putString(key, v) > 0) p.putInt("__n", n + 1);
+    p.putString(key, v);
     p.end();
 }
 
