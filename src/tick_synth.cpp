@@ -179,6 +179,8 @@ void set(int style) {
     }
 }
 
+int beatsPerSecond(int style) { return (style == QUARTZ || style == CLOCKWORK) ? 2 : 1; }
+
 int get() { return s_style; }
 
 const uint8_t *next(size_t &bytes) {

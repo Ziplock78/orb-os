@@ -30,6 +30,7 @@ constexpr size_t MAX_FRAMES = 2400;    // the longest clip any style makes, 150 
 
 const char *styleName(int style);      // "Theme's own", "Wood", ...; "" out of range
 bool        isSynth(int style);        // everything but THEME
+int         beatsPerSecond(int style); // 2 for Quartz and Clockwork (watch-like), 1 for the rest
 int         variants(int style);       // 2 for TICKTOCK (tick, tock), 1 for the rest
 
 // Render one clip. Returns the frames written (zero for THEME or bad input). Deterministic.

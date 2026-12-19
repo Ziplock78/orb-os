@@ -1223,10 +1223,25 @@ void host_tick_sound_next() {
     const int next = (tick_synth::get() + 1) % tick_synth::STYLE_COUNT;
     tick_synth::set(next);
     Preferences p; p.begin("capsuleradar", false); p.putInt("tickSnd", next); p.end();
-    size_t n = 0;
-    // Ignores mute, like every preview, but rides the tick level: the point is to hear it as it
-    // will actually sound on the desk, and at the level it will be played.
-    if (const uint8_t *pcm = tick_synth::next(n)) audio_play_pcm(pcm, n, true, audio_tick_level() > 0 ? audio_tick_level() : 20);
+    // A few seconds of it, six ticks half a second apart, so the choice can actually be judged.
+    // Ignores mute, like every preview, and plays at no less than half level.
+    static int16_t *pv = nullptr;
+    const size_t SPACING = 16000 / tick_synth::beatsPerSecond(tick_synth::get()) , BEATS = 3 * tick_synth::beatsPerSecond(tick_synth::get()), FR = 16000 * 3;
+    if (!pv) pv = (int16_t *)heap_caps_malloc(FR * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    if (!pv) return;
+    memset(pv, 0, FR * 2 * sizeof(int16_t));
+    bool any = false;
+    for (size_t b = 0; b < BEATS; ++b) {
+        size_t n = 0;
+        const uint8_t *pcm = tick_synth::next(n);
+        if (!pcm) break;
+        size_t fr = n / 4; if (fr > SPACING) fr = SPACING;
+        memcpy(pv + b * SPACING * 2, pcm, fr * 4);
+        any = true;
+    }
+    if (!any) return;
+    const int lvl = audio_tick_level() > 50 ? audio_tick_level() : 50;
+    audio_play_pcm((const uint8_t *)pv, FR * 4, true, lvl);
 }
 bool host_sound_radar() { return g_soundRadar; }
 void host_sound_set_radar(bool on) {

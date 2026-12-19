@@ -3092,9 +3092,13 @@ static void beat_cb(lv_timer_t * /*t*/) {
     if (s_noTime) return;
 
     struct timeval tv; gettimeofday(&tv, nullptr);
+    // Watch-like styles beat more than once a second; the slot number is what changes.
+    const int bps = synthTick ? tick_synth::beatsPerSecond(tick_synth::get()) : 1;
+    const uint32_t slotUs = 1000000 / bps;
     static long lastSec = -1;
-    if ((long)tv.tv_sec != lastSec) {
-        lastSec = (long)tv.tv_sec;
+    const long slot = (long)tv.tv_sec * bps + (long)(tv.tv_usec / slotUs);
+    if (slot != lastSec) {
+        lastSec = slot;
         // Silent while it settles, then up over three ticks. Below one percent is silence
         // rather than a sound nobody can hear, which audio_play_pcm treats as nothing to do.
         const uint32_t age = lv_tick_get() - s_faceShownMs;
@@ -3117,7 +3121,7 @@ static void beat_cb(lv_timer_t * /*t*/) {
     // own frames and Zion saw it stutter. An LVGL timer fires at or after its period, so
     // aiming at the boundary wakes on it or a few milliseconds after, which is what the
     // click wants anyway and costs a twelfth of the interruptions.
-    const uint32_t toGo = (uint32_t)((1000000 - tv.tv_usec) / 1000);
+    const uint32_t toGo = (uint32_t)((slotUs - (tv.tv_usec % slotUs)) / 1000);
     lv_timer_set_period(s_beat, toGo < 5 ? 5 : toGo);
 }
 

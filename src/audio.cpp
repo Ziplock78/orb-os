@@ -332,6 +332,11 @@ static void play_cue(int cue) {
     } else if (cue == 6 || cue == 7) {              // a theme's own sound, from the SD card
         if (s_pcm && s_pcmLen >= 2) {
             s_playingPcm = s_pcm;
+            // Lead-in of silence. The codec and amp need a moment after being switched on and
+            // swallow the start of whatever comes first; a 60 ms synthesised tick fell
+            // entirely inside that and was never heard, where long recorded ticks survived.
+            memset(s_buf, 0, 4096 * sizeof(int16_t));
+            for (int k = 0; k < 2; ++k) { size_t w; i2s_write(I2S_PORT, s_buf, 4096 * sizeof(int16_t), &w, portMAX_DELAY); }
             play_pcm(s_pcm, s_pcmLen);
             s_playingPcm = nullptr;
         }
