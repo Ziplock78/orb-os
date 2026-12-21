@@ -2502,6 +2502,7 @@ void settingsview::destroy() {
     memset(s_dspItems, 0, sizeof(s_dspItems));
     memset(s_fbItems, 0, sizeof(s_fbItems));
     memset(s_hints, 0, sizeof(s_hints));
+    s_hintN = 0;   // and the count with it, or the next build adds after a run of nulls that show_page() walks into
     memset(s_items, 0, sizeof(s_items));
     memset(s_lmItems, 0, sizeof(s_lmItems));
     memset(s_rangeItems, 0, sizeof(s_rangeItems));
