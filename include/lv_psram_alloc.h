@@ -179,9 +179,20 @@ static inline void orb_lv_note_free(void *p) {
 static const uint32_t orb_lv_zero_bucket[ORB_LV_NBUCKETS] = { 0 };
 #endif  // ORB_LV_STATS
 
+// While non-zero, every LVGL allocation goes to PSRAM. The Settings screen is built inside one of
+// these: its ~900 small widget/style blocks held ~36 KB of INTERNAL RAM, which left the Orb with
+// 568 B free the moment Settings opened (logged) and crashed file opens in the Theme menu.
+// The widgets are only drawn from, never in a hot loop, so the slower bus costs nothing visible.
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern volatile int orb_lv_psram_only;
+#ifdef __cplusplus
+}
+#endif
 static inline void *orb_lv_malloc(size_t size) {
     void *p;
-    if (size >= ORB_LV_BIG_ALLOC) {
+    if (size >= ORB_LV_BIG_ALLOC || orb_lv_psram_only) {
         p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!p) {
             p = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -209,7 +220,7 @@ static inline void *orb_lv_realloc(void *p, size_t size) {
     // pointer cannot be asked how big it was.
     orb_lv_note_free(p);
     void *q;
-    if (size >= ORB_LV_BIG_ALLOC) {
+    if (size >= ORB_LV_BIG_ALLOC || orb_lv_psram_only) {
         q = heap_caps_realloc(p, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!q) q = heap_caps_realloc(p, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     } else {

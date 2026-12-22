@@ -70,6 +70,16 @@ extern void host_wx_units_set(int mode);
 extern float host_get_range_km();
 extern void  host_set_range_km(float km);
 
+#ifdef ARDUINO
+extern "C" { volatile int orb_lv_psram_only = 0; }
+// Scope guard: widgets made inside it live in PSRAM (see lv_psram_alloc.h).
+namespace { struct PsramOnly { PsramOnly() { ++orb_lv_psram_only; } ~PsramOnly() { --orb_lv_psram_only; } }; }
+#define SETTINGS_PSRAM_SCOPE PsramOnly psramOnlyScope_
+#else
+#define SETTINGS_PSRAM_SCOPE
+#endif
+
+
 namespace {
     // MODE_LOCATION is a 4-item menu (current / search / recent / back); MODE_RECENT is
     // the scrollable list of recent cities you reach from that menu.
@@ -946,6 +956,7 @@ namespace {
     }
 
     void show_page(Mode m) {
+        SETTINGS_PSRAM_SCOPE;
         s_mode = m;
         // Before the refresh_*() calls below, which is where the drawing decisions happen.
         s_systemChrome = mode_is_system_chrome(m);
@@ -2421,6 +2432,7 @@ void settingsview::init() {
 // Build on demand for app_shell::addLazy. init() is re-runnable because destroy() puts
 // every pointer back to null, so this is just "make it if it is not there".
 lv_obj_t *settingsview::build() {
+    SETTINGS_PSRAM_SCOPE;
     if (!s_screen) init();
     return s_screen;
 }
