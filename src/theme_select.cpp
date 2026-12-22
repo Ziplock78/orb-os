@@ -4,6 +4,7 @@
 #include <strings.h>   // strcasecmp — the theme list sorts on display names
 #include <ctype.h>
 #ifdef ARDUINO
+#include <esp_heap_caps.h>
 #include <Arduino.h>
 #include <Preferences.h>
 #include <SD.h>
@@ -141,6 +142,14 @@ int listInstalled(char out[][MAX_SLUG_LEN]) {
     int n = 0;
 #ifdef ARDUINO
     if (!sdcard::mounted()) return 0;
+    // Opening any file on the card takes a few hundred bytes of INTERNAL RAM for newlib's
+    // stream lock, and newlib aborts the whole chip when it cannot get them. The Orb runs with
+    // very little internal RAM free, and the HTTPS fetches for flights/weather borrow most of
+    // what is left for a moment at a time: the Theme menu crashed whenever a press landed in one
+    // (logged: internal free 568 B, largest block 4 B). So wait, briefly, for it to be back.
+    for (int i = 0; i < 40 && heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 12000; ++i)
+        delay(50);
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 6000) return 0;   // list stays empty rather than the chip reboots
     File dir = SD.open("/themes");
     if (!dir || !dir.isDirectory()) { if (dir) dir.close(); return 0; }
     File f = dir.openNextFile();
@@ -162,7 +171,8 @@ int listInstalled(char out[][MAX_SLUG_LEN]) {
                 // was never actually part of a real launch.
                 char markerPath[80];
                 snprintf(markerPath, sizeof(markerPath), "/themes/%s/_installed", leaf);
-                if (SD.exists(markerPath)) {
+                if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 6000) delay(50);
+                if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) >= 3000 && SD.exists(markerPath)) {
                     strncpy(out[n], leaf, MAX_SLUG_LEN - 1);
                     out[n][MAX_SLUG_LEN - 1] = 0;
                     n++;
