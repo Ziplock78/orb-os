@@ -20,6 +20,7 @@
 #include "custom_radar_blip.h"   // CUSTOM_HAS_RADAR_BLIP_IMAGE / CUSTOM_RADAR_BLIP_PIVOT_X/Y
 #include "custom_radar_sweep.h"  // CUSTOM_SWEEP_IMAGE_PIVOT_X/Y / CUSTOM_SWEEP_IMAGE_CENTER_X/Y — compile-time, coupled to whichever sweep sprite is baked in
 #include "theme_style.h"
+#include "locmap.h"
 #include "orb_text_case.h"   // ALL CAPS on a finished line, THEME_CAPS 53
 // Where the Orb is, by name, for the location banner (THEME_CAPS 54). Defined in main.cpp
 // on the device and in sim_main.cpp for the simulator, like every other host_ hook here.
@@ -698,7 +699,11 @@ static void wx_sweep_draw_cb(lv_event_t *e) {
     const lv_point_t center = { s_cx, s_cy };
     const float R = (float)(ws.sweepLength < 20 ? 20 : (ws.sweepLength > 233 ? 233 : ws.sweepLength));
     const float trailDeg = (float)(ws.sweepTrailDeg < 1 ? 1 : (ws.sweepTrailDeg > 180 ? 180 : ws.sweepTrailDeg));
-    const float trailOpaMax = (float)ws.sweepOpacity * 2.55f;
+    // Over the street map the hand has more to compete with than a flat background, and its
+    // grey-blue at 55% disappeared into the roads: when the map is up, it is drawn bolder.
+    const bool onMap = locmap::state() == locmap::READY && locmap::isRadar();
+    float trailOpaMax = (float)ws.sweepOpacity * 2.55f;
+    if (onMap && trailOpaMax < 210.0f) trailOpaMax = 210.0f;
     // Clamped rather than trusted: a theme is a file on an SD card and a zero here would
     // divide by zero two lines down.
     const int steps = ws.sweepTrailSteps < 1 ? 1 : (ws.sweepTrailSteps > 60 ? 60 : ws.sweepTrailSteps);
@@ -722,8 +727,8 @@ static void wx_sweep_draw_cb(lv_event_t *e) {
     lv_draw_line_dsc_t le;
     lv_draw_line_dsc_init(&le);
     le.color = lv_color_hex(ws.sweepLeadColor);
-    le.width = (lv_coord_t)(ws.sweepLeadWidth < 1 ? 1 : ws.sweepLeadWidth);
-    le.opa = 217;
+    le.width = (lv_coord_t)((ws.sweepLeadWidth < 1 ? 1 : ws.sweepLeadWidth) + (onMap ? 1 : 0));
+    le.opa = onMap ? 255 : 217;
     le.round_start = 0; le.round_end = 0;
     lv_point_t lead = rim_point(s_wxSweepDeg, R);
     lv_draw_line(dctx, &le, &center, &lead);

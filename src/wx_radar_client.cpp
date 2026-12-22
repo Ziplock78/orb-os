@@ -5,6 +5,7 @@
 #include "roads_sd.h"
 #include "coastline.h"
 #include "theme_style.h"
+#include "locmap.h"
 #ifdef ARDUINO
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -399,6 +400,22 @@ void wx_map_prepare(double lat, double lon, int tier) {
 static void draw_map() {
     uint16_t *dst = wx_radar_back_buffer();
     if (!dst) return;
+    // Base layer: the street map from the Location app's buffer, if it has arrived. Circle only.
+    if (locmap::state() == locmap::READY && locmap::isRadar()) {
+        if (const lv_img_dsc_t *img = locmap::image()) {
+            const uint16_t *src = (const uint16_t *)img->data;
+            const bool havePlate = wx_plate_have();
+            const int c = WX_RADAR_SIZE / 2, r2 = (c - 2) * (c - 2);
+            for (int y = 0; y < WX_RADAR_SIZE; ++y)
+                for (int x = 0; x < WX_RADAR_SIZE; ++x) {
+                    const int dx = x - c, dy = y - c;
+                    if (dx * dx + dy * dy > r2) continue;
+                    const uint16_t m = src[(y + locmap::RADAR_X0) * 466 + x + locmap::RADAR_X0];
+                    // With a theme picture behind, let it show through instead of replacing it.
+                    dst[y * WX_RADAR_SIZE + x] = havePlate ? lv_color_mix(lv_color_t{.full = m}, lv_color_t{.full = dst[y * WX_RADAR_SIZE + x]}, 150).full : m;
+                }
+        }
+    }
     const theme_style::Weather &wx = theme_style::weather();
     struct Layer { const uint8_t *mask; uint16_t color; };
     const Layer layers[2] = {

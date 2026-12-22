@@ -41,6 +41,7 @@
 #include "theme_audio.h"   // sounds a theme brings with it: wind.pcm, chime.pcm
 #include "chime_library.h" // every chime on the device, from flash and from every theme
 #include "display.h"                  // M0: CO5300 + LVGL bring-up
+#include "locmap.h"
 #include "lv_psram_alloc.h"           // [lvmem]: what the LVGL allocator holds, and where
 #include "imu_qmi8658.h"             // face-down sleep
 #include "battery.h"                 // AXP2101 battery gauge
@@ -481,11 +482,18 @@ static void adsb_task(void*) {
             }
             // Opened: take the buffers and start a cycle NOW rather than waiting out the
             // five-minute refresh in front of somebody who just asked to see the weather.
+            // The backdrop arrives a few seconds after the first frames: compose again with it.
+            {
+                static bool mapWas = false;
+                const bool r = locmap::state() == locmap::READY && locmap::isRadar();
+                if (r && !mapWas && wx_radar_ready() && !g_wxOpened) { wxFillIdx = 0; ++wxGen; nextWxRadarAt = nowMs; }
+                mapWas = r;
+            }
             if (g_wxOpened) {
                 g_wxOpened = false;
                 wx_phase_set(WX_PHASE_BUFFERS);
 #if APPS_WEATHER
-                if (theme_style::apps().weather) wx_radar_begin();
+                wx_radar_begin();   // Weather is always listed now, so always give it its buffers
 #endif
                 wxFillIdx = 0; ++wxGen; nextWxRadarAt = nowMs;
                 wx_phase_set(WiFi.status() == WL_CONNECTED ? WX_PHASE_INDEX : WX_PHASE_NO_WIFI);
@@ -864,11 +872,16 @@ static void radar_show_weather() {
     wx_phase_set(WX_PHASE_MAP);
     ui_weather_art_attach();
     wx_map_prepare(g_settings.homeLat, g_settings.homeLon, g_wxZoomTier);
+    // The street map behind the rain is the Location app's own map module and buffer, asked for
+    // at the radar's scale, so it costs no memory the Location app doesn't already use.
+    locmap::requestRadar(g_settings.homeLat, g_settings.homeLon,
+                         theme_style::weather().bg & 0xFFFFFF, lv_color_to32(lv_color_mix(lv_color_white(), lv_color_hex(theme_style::weather().roadColor), 70)) & 0xFFFFFF, 80.4672);
     ui_show_view(1);   // tile 1 since list/stats went
 }
 
 static void radar_hide_weather() {
     ui_weather_art_release();   // UI thread, so the plate goes back here rather than by flag
+    locmap::release();
     g_wxOpened = false;
     g_wxClosed = true;
     Serial.println("[wxradar] app closed; buffers will go back at the next idle moment");
