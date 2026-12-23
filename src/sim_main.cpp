@@ -33,6 +33,8 @@
 #include "ticker_view.h"
 #include "ticker.h"
 #include "app_shell.h"
+#include "location_view.h"
+#include "radio_view.h"
 #include "app_theme.h"
 #include "theme_select.h"
 #include "update_ui.h"   // --updateshot, below
@@ -81,6 +83,10 @@ namespace {
 // (THEME_CAPS 54). SIM_CITY overrides it, and SIM_CITY="" is how you check what a design
 // does on an Orb that has never been told what its coordinates are called: the banner
 // draws nothing at all rather than an empty plate.
+bool host_location_info(double *lat, double *lon, bool *live, int *sats) {
+    *lat = 33.4484; *lon = -112.0740; *live = getenv("SIM_GPS") != nullptr; *sats = *live ? 9 : 0;
+    return true;
+}
 bool host_location_name(char *out, size_t n) {
     if (!n) return false;
     const char *env = getenv("SIM_CITY");
@@ -648,10 +654,12 @@ static void sim_register_apps(lv_obj_t *radarScreen) {
                    []() { ui_show_view(0); radar::knobEnter(); }, // onEnter: show scope, then land in default view
                    radar::knobExit,                               // onExit: free style + reset selection
                    !theme_style::apps().flight);
-#if !APPS_LAUNCH_ONE
+#if APPS_WEATHER
     app_shell::add(radarScreen, theme_style::names().weather,
                    []() { static bool fc = false; fc = !fc; ui_set_weather_forecast(fc); },  // push toggles WX/forecast
                    nullptr, false, []() { wx_map_prepare(g_set.homeLat, g_set.homeLon, 0); ui_weather_art_attach(); ui_show_view(1); }, nullptr, !theme_style::apps().weather);
+#endif
+#if !APPS_LAUNCH_ONE
     app_shell::add(survScreen,  theme_style::names().surveillance, nullptr, nullptr, false, nullptr, nullptr, !theme_style::apps().surveillance);
 #else
     (void)survScreen;   // built above; not on launch one's roster (CUT-01)
@@ -681,6 +689,12 @@ static void sim_register_apps(lv_obj_t *radarScreen) {
                    tickerview::onPress, tickerview::onTurn, false,
                    tickerview::onEnter, tickerview::onExit, !theme_style::apps().ticker);
 #endif
+    locationview::init();
+    app_shell::add(locationview::screen(), "Location", locationview::onPress, nullptr, false,
+                   locationview::onEnter, locationview::onExit, false);
+    radioview::init();
+    app_shell::add(radioview::screen(), "Radio", radioview::onPress, radioview::onTurn, false,
+                   radioview::onEnter, radioview::onExit, false);
     // After the Ticker, matching main.cpp. The selftests below address apps by index, so the
     // two lineups have to stay in the same order or the simulator stops standing in for the
     // device at exactly the moment someone is using it to check one.
@@ -2226,7 +2240,7 @@ int main(int argc, char **argv) {
         static Uint32 wxAt = 0;
         if (wxShot) {
             if (wxStep == 0 && now - start > 3000) {
-#if APPS_LAUNCH_ONE
+#if !APPS_WEATHER
                 // The weather map is not on this build's roster (CUT-01), so there is
                 // nothing for this harness to photograph. Said rather than silently
                 // capturing whatever screen happens to be up, which is how the --shot
@@ -2355,6 +2369,23 @@ int main(int argc, char **argv) {
         }
 
         // headless screenshot mode (--shot <prefix>): settle, then grab all views/themes
+        // Dev: SIM_APPSHOT=<file.bmp> SIM_SHOT_APP=<slot> (run with --shot x) photographs one app.
+        {
+            static bool picked = false, saved = false;
+            const char *as = getenv("SIM_APPSHOT");
+            if (as) {
+                if (!picked && now - start > 7000) { picked = true; if (const char *w = getenv("SIM_SHOT_APP")) app_shell::selectApp(atoi(w)); }
+                if (picked && !saved && now - start > 10000) {
+                    saved = true;
+                    lv_timer_handler(); lv_refr_now(NULL);
+                    int ow, oh; SDL_GetRendererOutputSize(s_ren, &ow, &oh);
+                    SDL_RenderClear(s_ren); SDL_RenderCopy(s_ren, s_tex, NULL, NULL);
+                    SDL_Surface *fs = SDL_CreateRGBSurfaceWithFormat(0, ow, oh, 32, SDL_PIXELFORMAT_ARGB8888);
+                    if (fs) { SDL_RenderReadPixels(s_ren, NULL, SDL_PIXELFORMAT_ARGB8888, fs->pixels, fs->pitch); SDL_SaveBMP(fs, as); SDL_FreeSurface(fs); printf("[sim] saved %s\n", as); }
+                    run = false;
+                }
+            }
+        }
         if (shotPath && now - start > 4000) {
             for (int k = 0; k < 150; ++k) {              // fast-forward to build up the flow map
                 mock_step(1.0);

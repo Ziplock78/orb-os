@@ -41,11 +41,15 @@
 #include "theme_audio.h"   // sounds a theme brings with it: wind.pcm, chime.pcm
 #include "chime_library.h" // every chime on the device, from flash and from every theme
 #include "display.h"                  // M0: CO5300 + LVGL bring-up
+#include "locmap.h"
 #include "lv_psram_alloc.h"           // [lvmem]: what the LVGL allocator holds, and where
 #include "imu_qmi8658.h"             // face-down sleep
 #include "battery.h"                 // AXP2101 battery gauge
 #include "rtc_pcf85063.h"            // PCF85063 RTC (offline clock + date)
 #include "audio.h"                   // ES8311 alert pings
+#include "gps.h"                     // LC76G on the -G board (absent on the standard one)
+#include "radio_view.h"              // internet radio tuner app
+#include "location_view.h"           // GPS-style location app
 #include "knob.h"                    // rotary encoder on the 8-pin header
 #include "app_shell.h"               // "channel changer": knob flips between apps
 #include "input_router.h"            // shared knob->app_shell routing (device + sim)
@@ -478,11 +482,18 @@ static void adsb_task(void*) {
             }
             // Opened: take the buffers and start a cycle NOW rather than waiting out the
             // five-minute refresh in front of somebody who just asked to see the weather.
+            // The backdrop arrives a few seconds after the first frames: compose again with it.
+            {
+                static bool mapWas = false;
+                const bool r = locmap::state() == locmap::READY && locmap::isRadar();
+                if (r && !mapWas && wx_radar_ready() && !g_wxOpened) { wxFillIdx = 0; ++wxGen; nextWxRadarAt = nowMs; }
+                mapWas = r;
+            }
             if (g_wxOpened) {
                 g_wxOpened = false;
                 wx_phase_set(WX_PHASE_BUFFERS);
-#if !APPS_LAUNCH_ONE
-                if (theme_style::apps().weather) wx_radar_begin();
+#if APPS_WEATHER
+                wx_radar_begin();   // Weather is always listed now, so always give it its buffers
 #endif
                 wxFillIdx = 0; ++wxGen; nextWxRadarAt = nowMs;
                 wx_phase_set(WiFi.status() == WL_CONNECTED ? WX_PHASE_INDEX : WX_PHASE_NO_WIFI);
@@ -861,11 +872,16 @@ static void radar_show_weather() {
     wx_phase_set(WX_PHASE_MAP);
     ui_weather_art_attach();
     wx_map_prepare(g_settings.homeLat, g_settings.homeLon, g_wxZoomTier);
+    // The street map behind the rain is the Location app's own map module and buffer, asked for
+    // at the radar's scale, so it costs no memory the Location app doesn't already use.
+    locmap::requestRadar(g_settings.homeLat, g_settings.homeLon,
+                         theme_style::weather().bg & 0xFFFFFF, lv_color_to32(lv_color_mix(lv_color_white(), lv_color_hex(theme_style::weather().roadColor), 70)) & 0xFFFFFF, 80.4672);
     ui_show_view(1);   // tile 1 since list/stats went
 }
 
 static void radar_hide_weather() {
     ui_weather_art_release();   // UI thread, so the plate goes back here rather than by flag
+    locmap::release();
     g_wxOpened = false;
     g_wxClosed = true;
     Serial.println("[wxradar] app closed; buffers will go back at the next idle moment");
@@ -1007,6 +1023,16 @@ static void persist_location_name(const char *name) {
 // For the flight tracker's location line (theme_style Radar::locText) and anything else
 // that wants to say where the scope is pointed. False when nothing has ever named it, so
 // the caller can draw nothing rather than an empty plate.
+// Where the Orb is, for the Location app: a live GNSS fix when the board has one, otherwise the
+// saved home location. `live` says which. False when the saved location was never set.
+bool host_location_info(double *lat, double *lon, bool *live, int *sats) {
+    if (gps_present() && gps_has_fix() && gps_location(lat, lon)) {
+        *live = true; *sats = gps_satellites(); return true;
+    }
+    *live = false; *sats = 0;
+    *lat = g_settings.homeLat; *lon = g_settings.homeLon;
+    return !(*lat == 0.0 && *lon == 0.0);
+}
 bool host_location_name(char *out, size_t n) {
     if (!n) return false;
     snprintf(out, n, "%s", g_locName.c_str());
@@ -2913,8 +2939,10 @@ void setup() {
     // than anywhere else. See the residency note in app_shell.h.
     app_shell::add(clockview::screen(), theme_style::names().clock, nullptr, nullptr, false, clockview::onEnter, clockview::onExit, !theme_style::apps().clock);
     app_shell::add(radarScreen, theme_style::names().flight, radar_press_custom_or_theme, radar_turn_select, false, radar_show_home_custom, radar_exit_release_style, !theme_style::apps().flight);
-#if !APPS_LAUNCH_ONE
+#if APPS_WEATHER
     app_shell::add(radarScreen, theme_style::names().weather,  weather_press_cycle, nullptr, false, radar_show_weather, radar_hide_weather, !theme_style::apps().weather);
+#endif
+#if !APPS_LAUNCH_ONE
     spycamview::init();
     psram_mark("after spycamview");
 #endif
@@ -2940,6 +2968,12 @@ void setup() {
                    tickerview::onPress, tickerview::onTurn, false,
                    tickerview::onEnter, tickerview::onExit, !theme_style::apps().ticker);  // turn steps the watchlist; onEnter takes the strip canvas only when the design curves it
 #endif
+    locationview::init();
+    app_shell::add(locationview::screen(), "Location", locationview::onPress, nullptr, false,
+                   locationview::onEnter, locationview::onExit, false);   // push switches decimal / DMS
+    radioview::init();
+    app_shell::add(radioview::screen(), "Radio", radioview::onPress, radioview::onTurn, false,
+                   radioview::onEnter, radioview::onExit, false);   // entering starts the last station; leaving stops the stream
     // Settings is built the first time somebody opens it, not here. It was the single
     // largest holder of internal RAM on the device — 909 LVGL allocations and ~24 KB,
     // measured 2026-10-06 — for the screen reached least often, and internal RAM is the
@@ -2961,7 +2995,6 @@ void setup() {
     {
         const theme_style::Apps &ta = theme_style::apps();
         const struct { bool want; const char *name; } cut[] = {
-            { ta.weather,      "Weather Radar" },
             { ta.surveillance, "Surveillance"  },
             { ta.ticker,       "Stock Ticker"  },
         };
@@ -3027,6 +3060,7 @@ void setup() {
     rtc_seed_clock();                   // offline clock/date from the PCF85063
     clock_wind::begin();            // the stored wind, before any screen asks about it
     chime_library::begin();         // every chime on the card, and which one was chosen
+    gps_begin();                        // probes for the LC76G; false and inert on a standard board
     if (audio_begin()) {                // ES8311 alert pings (no-op if codec absent)
         audio_set_volume(g_volume);
         audio_set_muted(g_muted);
@@ -3627,6 +3661,7 @@ void setup() {
 }
 
 void loop() {
+    gps_poll();            // no-op unless the -G board's GNSS answered at boot
     uint32_t lpT[LP_N + 1];
     lpT[0] = micros();
     // INPUT FIRST. The encoder is interrupt-driven, so no detent is ever lost — but this
