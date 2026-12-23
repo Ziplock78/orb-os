@@ -185,6 +185,34 @@ const char *host_chime_name(int) { return "Westminster"; }
 int  host_chime_index() { return 0; }
 void host_chime_set(int) {}
 void host_chime_preview(int) {}
+static int s_simTone = 0;
+static int s_simMode = 0, s_simList = 0, s_simQS = 22, s_simQE = 7, s_simStrike = 30; static bool s_simQuiet = false;
+const char *host_chime_mode_name() { static const char *n[] = { "Quarter hours", "Half hours", "Hourly", "Strike only", "Silent" }; return n[s_simMode]; }
+void host_chime_mode_next() { s_simMode = (s_simMode + 1) % 5; }
+const char *host_chime_playlist_name() { static const char *n[] = { "One melody", "Random", "Rotate", "Seasonal" }; return n[s_simList]; }
+void host_chime_playlist_next() { s_simList = (s_simList + 1) % 4; }
+bool host_chime_quiet() { return s_simQuiet; }
+void host_chime_set_quiet(bool on) { s_simQuiet = on; }
+int  host_chime_quiet_start() { return s_simQS; }
+int  host_chime_quiet_end() { return s_simQE; }
+void host_chime_set_quiet_hours(int a, int z) { s_simQS = a; s_simQE = z; }
+int  host_strike_volume() { return s_simStrike; }
+void host_set_strike_volume(int v, bool) { s_simStrike = v < 0 ? 0 : (v > 100 ? 100 : v); }
+const char *host_chime_filter_name() { return "All"; }
+void host_chime_filter_next() {}
+void host_chime_filter_to_selected() {}
+void host_chime_preview_selected() {}
+int  host_chime_import() { return 0; }
+const char *host_chime_tone_name() { static const char *n[] = { "Tubular bells", "Grandfather rods", "Cathedral bells", "Brass bells", "Carillon", "Gong", "Music box", "Handbells", "Synthesized bells", "Orchestral chimes" }; return n[s_simTone]; }
+void host_chime_tone_next() { s_simTone = (s_simTone + 1) % 10; }
+static bool s_simChimeQuarters = true;   // the simulator has no audio; this just lets Settings be exercised
+bool host_chime_quarters() { return s_simChimeQuarters; }
+bool host_chime_quarters_available() { return true; }
+void host_chime_set_quarters(bool on) { s_simChimeQuarters = on; }
+static int s_simTick = 0;
+static const char *SIM_TICK[] = { "Theme's own", "Wood", "Clockwork", "Tick-Tock", "Grandfather", "Quartz" };
+const char *host_tick_sound_name() { return SIM_TICK[s_simTick]; }
+void host_tick_sound_next() { s_simTick = (s_simTick + 1) % 6; }
 void host_wifi_scan_start() {}
 // A plausible scan, so --wifishot can photograph the network list with something in it.
 // Deliberately includes a name too long for the dial: truncation is a layout decision and a

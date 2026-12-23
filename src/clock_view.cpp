@@ -8,6 +8,7 @@
 #include "clock_view.h"
 #include "display.h"      // orb_screen_covered(): do not redraw under a cover
 #include "theme_audio.h"  // the theme's tick bank
+#include "tick_synth.h"   // the device's own choice of tick, for themes that ship none (or when it is overridden)
 #ifdef ARDUINO
 #include "audio.h"
 #else
@@ -62,6 +63,8 @@ static uint32_t micros() {
 // on the tick after it arrives.
 #include "orb_time.h"   // one honest read of the wall clock; NOT Arduino's retrying getLocalTime
 #include "orb_text_case.h"   // ALL CAPS on a finished line, THEME_CAPS 53
+#include "complications.h"  // THEME_CAPS 58: where a subdial's hand points
+#include "weather.h"        // ...and the live reading three of them point at
 
 static bool s_noTime = false;
 
@@ -175,11 +178,12 @@ static void draw_hand_edged(float pxc, float pyc, float angDeg, float len, float
     draw_hand_at(pxc, pyc, angDeg, len,        tail,        hw,        fill);
 }
 
-static void draw_disc(float ccx, float ccy, float r, lv_color_t col) {
+static void draw_disc(float ccx, float ccy, float r, lv_color_t col,
+                      lv_opa_t opa = LV_OPA_COVER) {
     lv_draw_rect_dsc_t d;
     lv_draw_rect_dsc_init(&d);
     d.bg_color = col;
-    d.bg_opa   = LV_OPA_COVER;
+    d.bg_opa   = opa;
     d.radius   = LV_RADIUS_CIRCLE;
     lv_canvas_draw_rect(s_canvas, (lv_coord_t)lroundf(ccx - r), (lv_coord_t)lroundf(ccy - r),
                         (lv_coord_t)lroundf(2*r), (lv_coord_t)lroundf(2*r), &d);
@@ -209,6 +213,63 @@ static void draw_needle_at(float pxc, float pyc, float angDeg, float len, float 
     ld.round_start = 1;
     ld.round_end   = 1;
     lv_canvas_draw_line(s_canvas, sp, 2, &ld);
+}
+
+// ---- SUBDIALS (THEME_CAPS 58) -----------------------------------------------
+//
+// The hands, and only the hands. A subdial's ring, its marks, its printed scale and its
+// label do not move, so Studio bakes every one of them into the plate art exactly as it
+// bakes the rest of the dial; by the time this runs they are already on the canvas and
+// cost nothing. What is left is a line and a dot.
+//
+// WHY THIS IS DRAWN WITH THE DIAL AND NOT WITH THE HANDS. Called before the hand loop, so
+// on a sweeping design these land inside s_under and a sweep frame restores them for free
+// instead of redrawing six hands sixty times a second. That is only honest because of what
+// they read: the slowest moves once a day, and the fastest, a 24 hour dial, turns a quarter
+// of a degree a minute. cache_minutes_allowed() already rebuilds s_under at least once a
+// minute for the minute hand's own creep, so a subdial has no staleness left to pay for.
+static void draw_complications(const struct tm *ti) {
+    const theme_style::Clock &cs = theme_style::clock();
+    if (cs.compN <= 0) return;
+
+    // One reading, asked for once, for however many dials point at it. An Orb that has no
+    // weather yet keeps comp::Reading's defaults rather than skipping those dials: a
+    // thermometer resting at a plausible value is a clock that has not warmed up, and a
+    // gap where a hand should be is a clock that looks broken.
+    comp::Reading rd;
+    WeatherSnapshot w;
+    if (weather_get(w)) {
+        rd.has      = true;
+        rd.temp     = w.tempC;
+        rd.humidity = (float)w.humidity;
+        rd.wind     = w.windKmh;
+    }
+
+    // The calendar dials read the local tm the face is already drawn from, so a subdial can
+    // never disagree with the date banner beside it. The moon alone takes absolute time,
+    // because its age is counted from a fixed instant in UTC and a timezone would shift it.
+    const time_t utc = time(nullptr);
+
+    for (int i = 0; i < cs.compN && i < theme_style::COMPLICATION_MAX; ++i) {
+        const theme_style::Complication &c = cs.complication[i];
+        const comp::Source src = (comp::Source)c.source;
+        const comp::Unit   un  = (comp::Unit)c.unit;
+        const float v    = comp::value(src, un, *ti, utc, rd);
+        const float turn = comp::turn_of(src, un, c.lo, c.hi, v);
+        const float ang  = comp::deg(c.startDeg, c.endDeg, turn);
+
+        // Length is a share of the radius, so a resized subdial keeps its proportions.
+        const float len  = (float)c.r * c.handLength;
+        const float tail = len * 0.18f;   // the stub behind the pivot every watch hand has
+        if (c.handOpa > 0 && len >= 1.0f)
+            draw_needle_at((float)c.x, (float)c.y, ang, len, tail,
+                           (float)c.handWidth, lv_color_hex(c.handColor),
+                           (lv_opa_t)c.handOpa);
+        // Last, so the cap covers the tail rather than the tail crossing the cap.
+        if (c.capRadius > 0 && c.capOpa > 0)
+            draw_disc((float)c.x, (float)c.y, (float)c.capRadius,
+                      lv_color_hex(c.capColor), (lv_opa_t)c.capOpa);
+    }
 }
 
 // ---- IMPERIAL face ----------------------------------------------------------
@@ -1673,6 +1734,9 @@ static void compose_custom(const struct tm *ti, int stopKind, bool withOverlay) 
     s_phPlate += (float)(micros() - ph0) / 1000.0f;
     const uint32_t ph1 = micros();
 #endif
+    // Subdials sit on the dial, under everything the dial carries: the banners print over
+    // them and the main hands sweep across them, which is the order a real watch is built in.
+    draw_complications(ti);
     if (!theme_style::clock().textOverHands) draw_banners();
 #if defined(ESP_PLATFORM)
     s_phText += (float)(micros() - ph1) / 1000.0f;
@@ -3017,15 +3081,24 @@ static void beat_cb(lv_timer_t * /*t*/) {
     if (showing && !wasShowing) s_faceShownMs = lv_tick_get();
     wasShowing = showing;
     if (!showing) return;
-    if (theme_audio::tickCount() <= 0) return;
+    // Whatever is chosen in Settings > Sound > Tick sound plays; "Off (theme's own)", the
+    // default, leaves the theme's bank in charge. Choosing a tick is an explicit act, so it
+    // has to win over the theme or the setting appears to do nothing.
+    const bool synthTick = tick_synth::isSynth(tick_synth::get());
+    const bool themeTick = !synthTick && theme_audio::tickCount() > 0;
+    if (!themeTick && !synthTick) return;
     // s_noTime READ, not refreshed. The drawing callback maintains it; calling time_for_face
     // again here would be a second clock read per wake for an answer that changes about never.
     if (s_noTime) return;
 
     struct timeval tv; gettimeofday(&tv, nullptr);
+    // Watch-like styles beat more than once a second; the slot number is what changes.
+    const int bps = synthTick ? tick_synth::beatsPerSecond(tick_synth::get()) : 1;
+    const uint32_t slotUs = 1000000 / bps;
     static long lastSec = -1;
-    if ((long)tv.tv_sec != lastSec) {
-        lastSec = (long)tv.tv_sec;
+    const long slot = (long)tv.tv_sec * bps + (long)(tv.tv_usec / slotUs);
+    if (slot != lastSec) {
+        lastSec = slot;
         // Silent while it settles, then up over three ticks. Below one percent is silence
         // rather than a sound nobody can hear, which audio_play_pcm treats as nothing to do.
         const uint32_t age = lv_tick_get() - s_faceShownMs;
@@ -3035,7 +3108,8 @@ static void beat_cb(lv_timer_t * /*t*/) {
             level = (int)((float)level * (float)(age - TICK_QUIET_MS) / (float)TICK_FADE_MS);
         if (level > 0) {
             size_t n = 0;
-            if (const uint8_t *pcm = theme_audio::nextTick(n)) audio_play_pcm(pcm, n, false, level);
+            const uint8_t *pcm = synthTick ? tick_synth::next(n) : theme_audio::nextTick(n);
+            if (pcm) audio_play_pcm(pcm, n, false, level);
         }
     }
 
@@ -3047,7 +3121,7 @@ static void beat_cb(lv_timer_t * /*t*/) {
     // own frames and Zion saw it stutter. An LVGL timer fires at or after its period, so
     // aiming at the boundary wakes on it or a few milliseconds after, which is what the
     // click wants anyway and costs a twelfth of the interruptions.
-    const uint32_t toGo = (uint32_t)((1000000 - tv.tv_usec) / 1000);
+    const uint32_t toGo = (uint32_t)((slotUs - (tv.tv_usec % slotUs)) / 1000);
     lv_timer_set_period(s_beat, toGo < 5 ? 5 : toGo);
 }
 

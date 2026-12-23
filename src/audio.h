@@ -74,3 +74,13 @@ const char *audio_chime_name(int idx);    // display name, bounds-checked
 int         audio_chime_index();          // currently selected chime
 void        audio_set_chime(int idx);     // select active chime (caller persists the index)
 void        audio_preview_chime(int idx); // play a specific chime once, ignoring mute (picker UI)
+
+// Synthesised quarter-hour chimes (see chime_synth.h). `style` is a chime_synth::Style;
+// `quarter` is 0 for the top of the hour (full tune, then one strike per hour) and 1/2/3 for
+// :15/:30/:45, which play a growing slice of the tune. Non-blocking, like audio_play().
+// Real ones are SUSTAINED and honour mute, so an aircraft beep cannot cut the hour short; a
+// preview ignores mute and is the one thing allowed to interrupt, for the same reason as
+// audio_play_file().
+void audio_play_synth_chime(int style, int hour24, int quarter, bool preview = false, bool strikeOnly = false);
+// The hour strike's own level, 0..100, on top of the master volume, independent of the chime's.
+void audio_set_strike_level(int pct);

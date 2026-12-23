@@ -593,7 +593,7 @@ void get_abort() {
 // filename rules below still forbid traversal, so widening to two named roots does not
 // widen what a caller can reach.
 bool root_ok(const char *slug, bool *isRoads) {
-    if (!strcmp(slug, "roads")) { *isRoads = true; return true; }
+    if (!strcmp(slug, "roads") || !strcmp(slug, "chimes")) { *isRoads = true; return true; }   // flat folders on the card, not themes
     *isRoads = false;
     return slug_ok(slug);
 }
@@ -787,7 +787,7 @@ void cmd_get_begin(char *args) {
     if (!sdcard::mounted())                { reply_error("no SD card");    return; }
 
     char path[96];
-    if (isRoads) snprintf(path, sizeof(path), "/roads/%s", file);
+    if (isRoads) snprintf(path, sizeof(path), "/%s/%s", slug, file);
     else         snprintf(path, sizeof(path), "/themes/%s/%s", slug, file);
     s_getFile = SD.open(path, FILE_READ);
     if (!s_getFile) { reply_error("no such file"); return; }
@@ -833,7 +833,7 @@ void cmd_put_begin(char *args) {
     if (!sdcard::mounted())                         { reply_error("no SD card");     return; }
 
     char path[96];
-    if (isRoads) snprintf(path, sizeof(path), "/roads/%s", file);
+    if (isRoads) snprintf(path, sizeof(path), "/%s/%s", slug, file);
     else         snprintf(path, sizeof(path), "/themes/%s/%s", slug, file);
     // Create every missing level (same reasoning as the WiFi path: SD.mkdir does not
     // create intermediates, so a virgin card fails at /themes otherwise).

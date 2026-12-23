@@ -37,4 +37,27 @@ void        preview(int idx);   // play one now, ignoring mute, for the picker
 // The hour. Plays whatever is selected, from flash or from the card.
 void playSelected();
 
+// The quarter hours. A recording is one fixed clip, so it can only mark the hour; a
+// synthesised tune (Westminster, Whittington, St Michael's, Winchester, Cuckoo) can mark every
+// quarter and count the hour. `selectedIsQuarterChime()` says which kind is selected, and
+// playAt() plays quarter 0 (the hour, with `hour24` strikes) or 1/2/3 (:15 :30 :45). For a
+// recording, playAt(.., 0) is playSelected() and the quarters stay silent.
+bool selectedIsQuarterChime();
+void playAt(int hour24, int quarter);
+
+// The picker is narrowed to one category so forty melodies are not one long scroll. count(),
+// name(), selected(), select() and preview() all speak in positions within the narrowed list.
+// -1 = all, 0..4 = a chime_synth::Category, 5 = recordings and theme chimes.
+void        setFilter(int cat);
+int         filter();
+const char *filterName();
+void        nextFilter();           // All, then each category that has something in it
+void        filterToSelected();     // narrow to the category of what is chosen now
+
+// The chime_synth style number of the chosen entry, or -1 for a recording or a theme's chime.
+int  selectedStyle();
+
+// Ring a particular melody now, regardless of what is selected: the schedule picks per hour.
+void playStyle(int style, int hour24, int quarter, bool strikeOnly, bool preview);
+
 }  // namespace chime_library
