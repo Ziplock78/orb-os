@@ -59,6 +59,22 @@ extern bool host_chime_quarters();
 extern bool host_chime_quarters_available();
 extern void host_chime_set_quarters(bool on);
 extern const char *host_chime_tone_name();
+extern const char *host_chime_mode_name();
+extern void host_chime_mode_next();
+extern const char *host_chime_playlist_name();
+extern void host_chime_playlist_next();
+extern bool host_chime_quiet();
+extern void host_chime_set_quiet(bool on);
+extern int  host_chime_quiet_start();
+extern int  host_chime_quiet_end();
+extern void host_chime_set_quiet_hours(int startHour, int endHour);
+extern int  host_strike_volume();
+extern void host_set_strike_volume(int v, bool save);
+extern const char *host_chime_filter_name();
+extern void host_chime_filter_next();
+extern void host_chime_filter_to_selected();
+extern void host_chime_preview_selected();
+extern int  host_chime_import();
 extern void host_chime_tone_next();
 extern void host_wifi_scan_start();
 extern int  host_wifi_scan_result(char names[][33], int8_t *rssi, bool *isOpen, int maxN);
@@ -82,7 +98,7 @@ namespace {
     // MODE_LOCATION is a 4-item menu (current / search / recent / back); MODE_RECENT is
     // the scrollable list of recent cities you reach from that menu.
     enum Mode { MODE_MENU, MODE_DISPLAY, MODE_BRIGHT, MODE_LOCATION, MODE_RECENT, MODE_SEARCH, MODE_SOUND, MODE_VOLUME, MODE_ABOUT,
-                MODE_WIFI_LIST, MODE_WIFI_PASSWORD, MODE_WIFI_STATUS, MODE_RESET_CONFIRM, MODE_UNITS, MODE_CHIME_SELECT,
+                MODE_WIFI_LIST, MODE_WIFI_PASSWORD, MODE_WIFI_STATUS, MODE_RESET_CONFIRM, MODE_UNITS, MODE_CHIME_SELECT, MODE_CHIMES,
                 MODE_THEME_SELECT, MODE_THEME_NOTICE, MODE_DESIGN_SELECT, MODE_DESIGN_NOTICE, MODE_RANGE,
                 MODE_FIRSTBOOT, MODE_FIRSTBOOT_PHONE, MODE_NO_SDCARD };
 
@@ -199,11 +215,18 @@ namespace {
     #define WHEEL_FADE     (chrome().wheelFade)
 
     // --- sound submenu ---
-    enum { SND_RADAR = 0, SND_CHIME, SND_CHIME_SEL, SND_TONE, SND_QUARTERS, SND_CHIME_VOL, SND_TICK_VOL, SND_TICK_SND, SND_VOLUME, SND_BACK, SND_COUNT };
+    enum { SND_RADAR = 0, SND_CHIME, SND_CHIME_SEL, SND_CHIMES, SND_CHIME_VOL, SND_TICK_VOL, SND_TICK_SND, SND_VOLUME, SND_BACK, SND_COUNT };
+    // --- chime settings page (Sound > Chime settings) ---
+    enum { CH_MODE = 0, CH_MELODY, CH_BROWSE, CH_INSTR, CH_PLAYLIST, CH_QUIET, CH_QFROM, CH_QTO,
+           CH_CHIME_VOL, CH_STRIKE_VOL, CH_PREVIEW, CH_IMPORT, CH_BACK, CH_COUNT };
+    int  s_chSel = 0;          // chime-settings selection
+    int  s_chEdit = -1;        // a row being adjusted with the knob (CH_QFROM / CH_QTO), or -1
+    bool s_fromChimes = false; // the picker or the slider was opened from the chime page, so they return there
+    int  s_chImported = 0;     // custom melodies found at the last import
     // Which level the one slider page is adjusting. Three sliders that look identical and
     // behave identically do not want three pages: the page is the control, and this is what
     // it is pointed at.
-    enum VolTarget { VOL_MASTER = 0, VOL_TICK, VOL_CHIME };
+    enum VolTarget { VOL_MASTER = 0, VOL_TICK, VOL_CHIME, VOL_STRIKE };
     int s_volTarget = VOL_MASTER;
 
     constexpr int VOL_STEP = 10;
@@ -215,7 +238,7 @@ namespace {
     // theme, which is theme_select::MAX_THEMES. It was 8, sized when the only source was
     // flash and only Westminster existed; the moment themes started carrying chimes, a card
     // with nine of them would have written "Back" past the end of s_chimeSelItems.
-    constexpr int CHIME_UI_MAX = theme_select::MAX_THEMES + 4 + chime_synth::STYLE_COUNT;
+    constexpr int CHIME_UI_MAX = theme_select::MAX_THEMES + 4 + chime_synth::MAX_MELODIES;
 
     // --- location submenu ---
     enum { LM_CURRENT = 0, LM_SEARCH, LM_RECENT, LM_BACK, LM_COUNT };
@@ -358,6 +381,9 @@ namespace {
     lv_obj_t *s_dspHl   = nullptr;
     lv_obj_t *s_dspItems[DSP_COUNT] = { nullptr };
     lv_obj_t *s_sndPage = nullptr;   // sound menu
+    lv_obj_t *s_chPage  = nullptr;   // chime settings
+    lv_obj_t *s_chHl    = nullptr;
+    lv_obj_t *s_chItems[CH_COUNT] = { nullptr };
     lv_obj_t *s_sndHl   = nullptr;
     lv_obj_t *s_sndItems[SND_COUNT] = { nullptr };
     lv_obj_t *s_unitsPage = nullptr;   // units menu
@@ -720,15 +746,7 @@ namespace {
         lv_label_set_text(s_sndItems[SND_CHIME], b);
         snprintf(b, sizeof(b), "Audio: %s", host_chime_name(host_chime_index()));
         lv_label_set_text(s_sndItems[SND_CHIME_SEL], b);
-        snprintf(b, sizeof(b), "Chime tone: %s", host_chime_tone_name());
-        lv_label_set_text(s_sndItems[SND_TONE], b);
-        // A recording is one clip and can only mark the hour, so say plainly that this does
-        // nothing for it rather than showing a switch that appears to be on and is not heard.
-        if (host_chime_quarters_available())
-            snprintf(b, sizeof(b), "Quarters   %s", host_chime_quarters() ? "ON" : "OFF");
-        else
-            snprintf(b, sizeof(b), "Quarters   n/a");
-        lv_label_set_text(s_sndItems[SND_QUARTERS], b);
+        lv_label_set_text(s_sndItems[SND_CHIMES], "Chime settings  >");
         // OFF rather than 0%, because zero is a state and not a quantity: somebody scanning
         // this menu wants to know whether the clock ticks, not what number it ticks at.
         const int cv = host_chime_volume();
@@ -758,6 +776,37 @@ namespace {
         return n > CHIME_UI_MAX ? CHIME_UI_MAX : n;
     }
     int chime_item_count() { return chime_shown() + 1; }   // chimes + Back
+
+    void refresh_chimes() {
+        char b[40];
+        snprintf(b, sizeof(b), "Chimes: %s", host_chime_mode_name());
+        lv_label_set_text(s_chItems[CH_MODE], b);
+        snprintf(b, sizeof(b), "Melody: %.18s", host_chime_name(host_chime_index()));
+        lv_label_set_text(s_chItems[CH_MELODY], b);
+        snprintf(b, sizeof(b), "Browse: %s", host_chime_filter_name());
+        lv_label_set_text(s_chItems[CH_BROWSE], b);
+        snprintf(b, sizeof(b), "Sound: %s", host_chime_tone_name());
+        lv_label_set_text(s_chItems[CH_INSTR], b);
+        snprintf(b, sizeof(b), "Playlist: %s", host_chime_playlist_name());
+        lv_label_set_text(s_chItems[CH_PLAYLIST], b);
+        snprintf(b, sizeof(b), "Quiet hours   %s", host_chime_quiet() ? "ON" : "OFF");
+        lv_label_set_text(s_chItems[CH_QUIET], b);
+        snprintf(b, sizeof(b), s_chEdit == CH_QFROM ? "<  from %02d:00  >" : "   from %02d:00", host_chime_quiet_start());
+        lv_label_set_text(s_chItems[CH_QFROM], b);
+        snprintf(b, sizeof(b), s_chEdit == CH_QTO ? "<  until %02d:00  >" : "   until %02d:00", host_chime_quiet_end());
+        lv_label_set_text(s_chItems[CH_QTO], b);
+        const int cv = host_chime_volume();
+        if (cv) snprintf(b, sizeof(b), "Chime level   %d%%", cv); else snprintf(b, sizeof(b), "Chime level   OFF");
+        lv_label_set_text(s_chItems[CH_CHIME_VOL], b);
+        const int sv = host_strike_volume();
+        if (sv) snprintf(b, sizeof(b), "Strike level   %d%%", sv); else snprintf(b, sizeof(b), "Strike level   OFF");
+        lv_label_set_text(s_chItems[CH_STRIKE_VOL], b);
+        lv_label_set_text(s_chItems[CH_PREVIEW], "Play preview");
+        snprintf(b, sizeof(b), "Import /chimes   (%d)", s_chImported);
+        lv_label_set_text(s_chItems[CH_IMPORT], b);
+        lv_label_set_text(s_chItems[CH_BACK], "Back");
+        wheel_layout(s_chItems, CH_COUNT, s_chSel, s_chHl);
+    }
 
     void refresh_chimeSelect() {
         const int n = chime_shown();
@@ -848,7 +897,7 @@ namespace {
         else            snprintf(buf, sizeof(buf), "%d%%", s_vol);
         lv_label_set_text(s_volPct, buf);
         if (s_volTitle) lv_label_set_text(s_volTitle,
-            s_volTarget == VOL_TICK ? "Tick level" : s_volTarget == VOL_CHIME ? "Chime level" : "Volume");
+            s_volTarget == VOL_TICK ? "Tick level" : s_volTarget == VOL_CHIME ? "Chime level" : s_volTarget == VOL_STRIKE ? "Strike level" : "Volume");
     }
 
     void refresh_locmenu() {
@@ -1024,6 +1073,7 @@ namespace {
         lv_obj_add_flag(s_srchPage, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_sndPage, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_chimeSelPage, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_chPage, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_unitsPage, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_rangePage, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_volPage, LV_OBJ_FLAG_HIDDEN);
@@ -1050,6 +1100,7 @@ namespace {
         else if (m == MODE_LOCATION) { lv_obj_clear_flag(s_lmPage, LV_OBJ_FLAG_HIDDEN);  refresh_locmenu(); }
         else if (m == MODE_RECENT)   { lv_obj_clear_flag(s_recPage, LV_OBJ_FLAG_HIDDEN); refresh_recent(); }
         else if (m == MODE_SOUND)    { lv_obj_clear_flag(s_sndPage, LV_OBJ_FLAG_HIDDEN); refresh_sound(); }
+        else if (m == MODE_CHIMES)   { lv_obj_clear_flag(s_chPage, LV_OBJ_FLAG_HIDDEN); refresh_chimes(); }
         else if (m == MODE_CHIME_SELECT) { lv_obj_clear_flag(s_chimeSelPage, LV_OBJ_FLAG_HIDDEN); refresh_chimeSelect(); }
         else if (m == MODE_UNITS)    { lv_obj_clear_flag(s_unitsPage, LV_OBJ_FLAG_HIDDEN); refresh_units(); }
         else if (m == MODE_RANGE)    { lv_obj_clear_flag(s_rangePage, LV_OBJ_FLAG_HIDDEN); refresh_range(); }
@@ -1334,6 +1385,18 @@ void settingsview::onTurn(int delta) {
         if (s_recSel < 0) s_recSel = 0;
         if (s_recSel > s_recCount) s_recSel = s_recCount;   // last stop is Back
         refresh_recent();
+    } else if (s_mode == MODE_CHIMES) {
+        if (s_chEdit == CH_QFROM || s_chEdit == CH_QTO) {
+            int a = host_chime_quiet_start(), z = host_chime_quiet_end();
+            int &v = (s_chEdit == CH_QFROM) ? a : z;
+            v = ((v + step) % 24 + 24) % 24;
+            host_chime_set_quiet_hours(a, z);
+        } else {
+            s_chSel += step;
+            if (s_chSel < 0) s_chSel = 0;
+            if (s_chSel >= CH_COUNT) s_chSel = CH_COUNT - 1;
+        }
+        refresh_chimes();
     } else if (s_mode == MODE_SOUND) {
         s_sndSel += step;
         if (s_sndSel < 0) s_sndSel = 0;
@@ -1365,6 +1428,7 @@ void settingsview::onTurn(int delta) {
         // cost nothing.
         if (s_volTarget == VOL_TICK)       host_set_tick_volume(s_vol, false);
         else if (s_volTarget == VOL_CHIME) host_set_chime_volume(s_vol, false);
+        else if (s_volTarget == VOL_STRIKE) host_set_strike_volume(s_vol, false);
         else                               host_set_volume(s_vol, false);
         refresh_vol();
     } else if (s_mode == MODE_WIFI_LIST) {
@@ -1596,20 +1660,16 @@ void settingsview::onPress() {
             refresh_sound();
             if (on) host_sound_preview_chime();
         } else if (s_sndSel == SND_CHIME_SEL) {
+            host_chime_filter_to_selected();
+            s_fromChimes = false;
             s_chimeSel = host_chime_index();
             show_page(MODE_CHIME_SELECT);
             host_chime_preview(s_chimeSel);             // preview the current pick on entry
-        } else if (s_sndSel == SND_TONE) {
-            host_chime_tone_next();                     // each press moves to the next and plays it
-            refresh_sound();
-        } else if (s_sndSel == SND_QUARTERS) {
-            if (host_chime_quarters_available()) {
-                const bool on = !host_chime_quarters();
-                host_chime_set_quarters(on);
-                refresh_sound();
-                if (on) host_sound_preview_chime();      // hear what a quarter sounds like
-            }
+        } else if (s_sndSel == SND_CHIMES) {
+            s_chSel = 0; s_chEdit = -1;
+            show_page(MODE_CHIMES);
         } else if (s_sndSel == SND_CHIME_VOL) {
+            s_fromChimes = false;
             s_volTarget = VOL_CHIME; s_vol = host_chime_volume();
             show_page(MODE_VOLUME);
         } else if (s_sndSel == SND_TICK_VOL) {
@@ -1625,10 +1685,32 @@ void settingsview::onPress() {
             app_shell::setCaptured(false);
             app_shell::openSwitcher();
         }
+    } else if (s_mode == MODE_CHIMES) {
+        if (s_chEdit >= 0) { s_chEdit = -1; refresh_chimes(); }          // a press commits the hour being adjusted
+        else if (s_chSel == CH_MODE)     { host_chime_mode_next(); refresh_chimes(); }
+        else if (s_chSel == CH_MELODY || s_chSel == CH_BROWSE) {
+            if (s_chSel == CH_BROWSE) host_chime_filter_next(); else host_chime_filter_to_selected();
+            s_fromChimes = true;
+            s_chimeSel = host_chime_index();
+            show_page(MODE_CHIME_SELECT);
+            host_chime_preview(s_chimeSel);
+        }
+        else if (s_chSel == CH_INSTR)    { host_chime_tone_next(); refresh_chimes(); }   // plays the new sound
+        else if (s_chSel == CH_PLAYLIST) { host_chime_playlist_next(); refresh_chimes(); }
+        else if (s_chSel == CH_QUIET)    { host_chime_set_quiet(!host_chime_quiet()); refresh_chimes(); }
+        else if (s_chSel == CH_QFROM || s_chSel == CH_QTO) { s_chEdit = s_chSel; refresh_chimes(); }
+        else if (s_chSel == CH_CHIME_VOL) { s_fromChimes = true; s_volTarget = VOL_CHIME; s_vol = host_chime_volume(); show_page(MODE_VOLUME); }
+        else if (s_chSel == CH_STRIKE_VOL) { s_fromChimes = true; s_volTarget = VOL_STRIKE; s_vol = host_strike_volume(); show_page(MODE_VOLUME); }
+        else if (s_chSel == CH_PREVIEW)  { host_chime_preview_selected(); }
+        else if (s_chSel == CH_IMPORT)   { s_chImported = host_chime_import(); refresh_chimes(); }
+        else                             { s_fromChimes = false; show_page(MODE_SOUND); }
     } else if (s_mode == MODE_CHIME_SELECT) {
         if (s_chimeSel < host_chime_count()) host_chime_set(s_chimeSel);   // Back leaves it unchanged
+        if (s_fromChimes) { show_page(MODE_CHIMES); }
+        else {
         app_shell::setCaptured(false);      // back always exits to the switcher, not one level up
         app_shell::openSwitcher();
+        }
     } else if (s_mode == MODE_THEME_SELECT) {
         if (s_themeSel < APP_THEME_COUNT && s_themeSel != app_theme::get()) {
             show_page(MODE_THEME_NOTICE);
@@ -1654,9 +1736,13 @@ void settingsview::onPress() {
     } else if (s_mode == MODE_VOLUME) {
         if (s_volTarget == VOL_TICK)       host_set_tick_volume(s_vol, true);
         else if (s_volTarget == VOL_CHIME) host_set_chime_volume(s_vol, true);
+        else if (s_volTarget == VOL_STRIKE) host_set_strike_volume(s_vol, true);
         else                             { host_set_volume(s_vol, true); host_sound_preview_beep(); }
+        if (s_fromChimes && (s_volTarget == VOL_CHIME || s_volTarget == VOL_STRIKE)) { show_page(MODE_CHIMES); }
+        else {
         app_shell::setCaptured(false);      // back always exits to the switcher, not one level up
         app_shell::openSwitcher();
+        }
     } else if (s_mode == MODE_LOCATION) {
         if (s_lmSel == LM_CURRENT) {
             lv_label_set_text(s_lmItems[LM_CURRENT], "Locating...");
@@ -2059,6 +2145,29 @@ void settingsview::init() {
     lv_obj_set_style_text_color(sndhint, C_GREY, 0);
     lv_obj_set_style_text_font(sndhint, &lv_font_montserrat_14, 0);
     lv_obj_align(sndhint, LV_ALIGN_CENTER, 0, 150);
+
+    // --- chime settings page (Sound > Chime settings) ---
+    s_chPage = lv_obj_create(s_screen);
+    lv_obj_remove_style_all(s_chPage);
+    lv_obj_set_size(s_chPage, SCREEN_W, SCREEN_H); lv_obj_center(s_chPage);
+    lv_obj_clear_flag(s_chPage, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *chtitle = lv_label_create(s_chPage);
+    lv_label_set_text(chtitle, "Chimes");
+    lv_obj_set_style_text_color(chtitle, C_DIM, 0);
+    lv_obj_set_style_text_font(chtitle, &lv_font_montserrat_16, 0);
+    lv_obj_align(chtitle, LV_ALIGN_CENTER, 0, -122);
+    reg_hint(chtitle);
+    s_chHl = lv_obj_create(s_chPage);
+    style_highlight(s_chHl);
+    for (int i = 0; i < CH_COUNT; ++i) {
+        s_chItems[i] = lv_label_create(s_chPage);
+        lv_label_set_text(s_chItems[i], "");
+    }
+    lv_obj_t *chhint = lv_label_create(s_chPage);
+    lv_label_set_text(chhint, "turn to choose, push to change");
+    lv_obj_set_style_text_color(chhint, C_GREY, 0);
+    lv_obj_set_style_text_font(chhint, &lv_font_montserrat_14, 0);
+    lv_obj_align(chhint, LV_ALIGN_CENTER, 0, 150);
 
     // --- chime picker page (Sound > Chime sound) ---
     s_chimeSelPage = lv_obj_create(s_screen);
@@ -2509,6 +2618,8 @@ void settingsview::destroy() {
     s_resetPage = nullptr;
     s_sndHl = nullptr;
     s_sndPage = nullptr;
+    s_chPage = nullptr;
+    s_chHl = nullptr;
     s_srchPage = nullptr;
     s_srchText = nullptr;
     s_themeNoticePage = nullptr;
@@ -2538,6 +2649,7 @@ void settingsview::destroy() {
     memset(s_lmItems, 0, sizeof(s_lmItems));
     memset(s_rangeItems, 0, sizeof(s_rangeItems));
     memset(s_sndItems, 0, sizeof(s_sndItems));
+    memset(s_chItems, 0, sizeof(s_chItems));
     memset(s_strip, 0, sizeof(s_strip));
     memset(s_sug, 0, sizeof(s_sug));
     memset(s_themeSelItems, 0, sizeof(s_themeSelItems));

@@ -45,4 +45,19 @@ void playSelected();
 bool selectedIsQuarterChime();
 void playAt(int hour24, int quarter);
 
+// The picker is narrowed to one category so forty melodies are not one long scroll. count(),
+// name(), selected(), select() and preview() all speak in positions within the narrowed list.
+// -1 = all, 0..4 = a chime_synth::Category, 5 = recordings and theme chimes.
+void        setFilter(int cat);
+int         filter();
+const char *filterName();
+void        nextFilter();           // All, then each category that has something in it
+void        filterToSelected();     // narrow to the category of what is chosen now
+
+// The chime_synth style number of the chosen entry, or -1 for a recording or a theme's chime.
+int  selectedStyle();
+
+// Ring a particular melody now, regardless of what is selected: the schedule picks per hour.
+void playStyle(int style, int hour24, int quarter, bool strikeOnly, bool preview);
+
 }  // namespace chime_library

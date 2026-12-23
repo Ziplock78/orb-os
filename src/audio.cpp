@@ -14,6 +14,7 @@
 #include <math.h>
 #include "chime_westminster.h"
 #include "chime_synth.h"
+#include <new>
 #include <SD.h>
 #include "theme_sd.h"
 
@@ -83,6 +84,8 @@ static volatile int s_previewIdx = 0;   // cue 4 (preview) plays this one instea
 // The synthesised chime waiting to be played (cues 10 and 11). Set before the semaphore is
 // given, exactly as s_filePath and s_cue are.
 static volatile int s_synthStyle = 0, s_synthHour = 0, s_synthQuarter = 0;
+static volatile bool s_synthStrikeOnly = false;
+static volatile int  s_strikePct = 30;   // the hour strike's own level, independent of the chime's
 
 static void es_write(uint8_t reg, uint8_t val) {
     Wire.beginTransmission(ES8311_ADDR);
@@ -274,19 +277,27 @@ static void play_file(const char *path, bool sustained) {
 // 30 ms. Static because Player carries its event and voice tables, which is more than this
 // task's stack should be asked to hold.
 static void play_synth(bool sustained) {
-    static chime_synth::Player player;
+    // In PSRAM: the event and voice tables are about five kilobytes, and internal RAM is the
+    // scarce kind. Built once, on first use.
+    static chime_synth::Player *player = nullptr;
     if (!s_buf) return;
-    player.begin(s_synthStyle, s_synthHour, s_synthQuarter);
+    if (!player) {
+        void *mem = heap_caps_malloc(sizeof(chime_synth::Player), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!mem) return;
+        player = new (mem) chime_synth::Player();
+    }
+    // The tune and the hour strike have their own levels. A real chime rides them; a preview is
+    // exempt, because being asked to listen and then not hearing it is the one outcome a picker
+    // cannot afford.
+    player->setGains(sustained ? s_chimePct / 100.0f : 1.0f, sustained ? s_strikePct / 100.0f : 1.0f);
+    player->begin(s_synthStyle, s_synthHour, s_synthQuarter, s_synthStrikeOnly);
     const uint32_t myGen = s_gen;
-    // The same level rule as a chime off the card: the real thing rides the chime level, a
-    // preview is exempt because being asked to listen and then not hearing it is the one
-    // outcome a picker cannot afford.
-    const float g = (s_vol / 100.0f) * (sustained ? s_chimePct / 100.0f : 1.0f);
+    const float g = s_vol / 100.0f;
     s_sustained = sustained;
     const size_t frames = WRITE_CHUNK / 2;
     for (;;) {
         if (s_gen != myGen) { i2s_zero_dma_buffer(I2S_PORT); break; }
-        const size_t n = player.render(s_buf, frames);
+        const size_t n = player->render(s_buf, frames);
         if (n == 0) break;
         for (size_t k = 0; k < n * 2; ++k) s_buf[k] = (int16_t)(s_buf[k] * g);
         size_t bw;
@@ -504,10 +515,12 @@ void audio_preview_chime(int idx) {   // ignores mute, like audio_selftest() —
     if (s_sem) xSemaphoreGive(s_sem);
 }
 
-void audio_play_synth_chime(int style, int hour24, int quarter, bool preview) {
+void audio_set_strike_level(int pct) { s_strikePct = constrain(pct, 0, 100); }
+
+void audio_play_synth_chime(int style, int hour24, int quarter, bool preview, bool strikeOnly) {
     if (!s_ok || (s_muted && !preview)) return;
     if (s_sustained && !preview) return;            // see audio_play()
-    s_synthStyle = style; s_synthHour = hour24; s_synthQuarter = quarter;
+    s_synthStyle = style; s_synthHour = hour24; s_synthQuarter = quarter; s_synthStrikeOnly = strikeOnly;
     s_cue = preview ? 11 : 10;
     ++s_gen;
     if (s_sem) xSemaphoreGive(s_sem);

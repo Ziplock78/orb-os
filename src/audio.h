@@ -81,4 +81,6 @@ void        audio_preview_chime(int idx); // play a specific chime once, ignorin
 // Real ones are SUSTAINED and honour mute, so an aircraft beep cannot cut the hour short; a
 // preview ignores mute and is the one thing allowed to interrupt, for the same reason as
 // audio_play_file().
-void audio_play_synth_chime(int style, int hour24, int quarter, bool preview = false);
+void audio_play_synth_chime(int style, int hour24, int quarter, bool preview = false, bool strikeOnly = false);
+// The hour strike's own level, 0..100, on top of the master volume, independent of the chime's.
+void audio_set_strike_level(int pct);
