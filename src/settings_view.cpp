@@ -519,6 +519,11 @@ namespace {
     void fit_label(lv_obj_t *lbl, const lv_font_t *font, float maxW) {
         const char *shown = lv_label_get_text(lbl);
         char *full = (char *)lv_obj_get_user_data(lbl);
+        // The copy goes when its label does. destroy() deletes the whole screen in one go and
+        // knows nothing of these, so each visit to Settings used to leave them behind.
+        if (!full)
+            lv_obj_add_event_cb(lbl, [](lv_event_t *e) { free(lv_obj_get_user_data(lv_event_get_target(e))); },
+                                LV_EVENT_DELETE, nullptr);
         if (!full || (strcmp(shown, full) != 0 && !is_cut_of(shown, full))) {
             free(full);
             full = strdup(shown);
