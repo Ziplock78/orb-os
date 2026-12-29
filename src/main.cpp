@@ -248,6 +248,10 @@ static void applyPolledAircraft(std::vector<Aircraft> &fresh, uint32_t nowMs) {
     for (auto &kv : g_acTable) g_aircraft.push_back(kv.second);
 }
 
+// When the WiFi list last asked adsb_task to leave the radio alone, 0 when it has not. Set on
+// core 1 by wifi_hold(), which says why.
+static volatile uint32_t     g_wifiHoldAt = 0;
+
 // ---- networking task (core 0): fetch + parse, never touches the display ----
 static void adsb_task(void*) {
     std::vector<Aircraft> fresh;
@@ -298,7 +302,12 @@ static void adsb_task(void*) {
             Serial.println("[wifi] connection LOST");
             diag::log("wifi lost");
         }
-        if (!conn) {
+        const uint32_t holdAt = g_wifiHoldAt;
+        if (holdAt && (conn || (int32_t)(millis() - holdAt) > (int32_t)WIFI_HOLD_MS)) {
+            g_wifiHoldAt = 0;
+            WiFi.setAutoReconnect(true);
+        }
+        if (!conn && !g_wifiHoldAt) {              // not while somebody is choosing a network
             static uint32_t s_wifiRetryAt = 0;
             if (millis() - s_wifiRetryAt > 20000UL) {
                 s_wifiRetryAt = millis();
@@ -1476,11 +1485,45 @@ void host_set_location_named(const char *name, double lat, double lon) {
 // timer. Connecting hands off cleanly from WiFiManager's non-blocking portal, then
 // mirrors WiFiManager's own approach on success: reboot for a clean start, since this
 // chip's WiFi/web/mDNS stack doesn't reliably hot-swap networks in place.
-void host_wifi_scan_start() { WiFi.scanNetworks(true /*async*/); }
+//
+// THE RADIO HAS TO BE IDLE FIRST. An Orb out of reach of its stored network never stops
+// trying to join it: the core reconnects on every failure, and adsb_task asks again every
+// 20 s. While it is trying, the driver refuses to scan ("sta is connecting"), so an Orb
+// carried somewhere new listed no networks at all, in Settings and in Orb Studio, the one
+// time it needed to. Found on 2026-12-18 by taking one from a house to an office.
+// wifi_hold() calls off the chase for as long as somebody is plausibly choosing a network
+// and typing a password; then adsb_task goes back to looking for the stored one.
+static void wifi_hold() {
+    if (WiFi.status() == WL_CONNECTED) return;      // nothing to call off; a scan works as it is
+    g_wifiHoldAt = millis() | 1;                    // never 0, which means "not held"
+    WiFi.setAutoReconnect(false);                   // before the disconnect, which it would answer
+    esp_wifi_disconnect();                          // not WiFi.disconnect(): a no-op unless joined
+}
+
+// The driver takes a moment to let go, so a refused scan is asked for again on each poll.
+static uint32_t g_scanWantAt = 0;                   // 0 = the driver has accepted the scan
+static void wifi_scan_try() {
+    if (WiFi.scanNetworks(true /*async*/) == WIFI_SCAN_RUNNING) g_scanWantAt = 0;
+}
+
+void host_wifi_scan_start() {
+    wifi_hold();
+    g_scanWantAt = millis() | 1;
+    wifi_scan_try();
+}
 
 // Returns: -1 = scan still running, -2 = scan failed, >=0 = number of networks written.
 // Deduplicates repeated SSIDs (multiple access points/bands) to the strongest signal.
 int host_wifi_scan_result(char names[][33], int8_t *rssi, bool *isOpen, int maxN) {
+    if (g_scanWantAt) {
+        if ((int32_t)(millis() - g_scanWantAt) > (int32_t)WIFI_SCAN_WANT_MS) {
+            g_scanWantAt = 0;
+            Serial.println("[wifi] the radio would not start a scan");
+            return -2;
+        }
+        wifi_scan_try();
+        return -1;
+    }
     const int16_t n = WiFi.scanComplete();
     if (n == WIFI_SCAN_RUNNING) return -1;
     if (n == WIFI_SCAN_FAILED || n < 0) return -2;
@@ -1543,6 +1586,28 @@ static void wifi_backup_credentials() {
                   (const char *)cur.sta.ssid);
 }
 
+// WiFi.begin(), and make sure it took. The driver refuses a new network name for the same
+// reason it refuses a scan, and begin() then goes on trying the OLD network without a word.
+// The name the driver holds is the proof. Half a second at most, and normally the first time.
+static void wifi_begin_sure(const char *ssid, const char *pass) {
+    wifi_hold();
+    for (int i = 0; i < 10; ++i) {
+        // A failure from the network before this one is not an answer about this one. Left
+        // standing, it was read as "Couldn't connect, check the password" a moment later.
+        WiFi.STA._setStatus(WL_DISCONNECTED);
+        WiFi.begin(ssid, pass);
+        wifi_config_t cur = {};
+        if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK &&
+            strncmp((const char *)cur.sta.ssid, ssid, sizeof(cur.sta.ssid)) == 0) break;
+        esp_wifi_disconnect();
+        delay(50);
+        if (i == 9) Serial.printf("[wifi] the radio would not take '%s'\n", ssid);
+    }
+    WiFi.setAutoReconnect(true);                    // a first refusal is common; let the core ask again
+    // Leaving one network for another is not a lost network, so adsb_task keeps out of it.
+    if (WiFi.status() != WL_CONNECTED) g_wifiHoldAt = millis() | 1;
+}
+
 // Put it back. Called when an attempt fails or times out, so a wrong password on somebody
 // else's network can never cost the owner the network they had.
 static void wifi_restore_credentials() {
@@ -1553,7 +1618,7 @@ static void wifi_restore_credentials() {
     p.end();
     if (ssid.isEmpty()) return;
     WiFi.persistent(true);
-    WiFi.begin(ssid.c_str(), pass.c_str());
+    wifi_begin_sure(ssid.c_str(), pass.c_str());
     Serial.printf("[wifi] attempt failed; restored '%s'\n", ssid.c_str());
 }
 
@@ -1582,7 +1647,7 @@ void host_wifi_connect(const char *ssid, const char *pass) {
     if (g_wm.getConfigPortalActive()) g_wm.stopConfigPortal();   // hand off cleanly
     wifi_backup_credentials();   // the actual protection; see above
     WiFi.persistent(false);      // belt as well as braces, on the chance it does help
-    WiFi.begin(ssid, pass);
+    wifi_begin_sure(ssid, pass);
 }
 
 // Now it is true, so now it is written. Called only once the association has actually

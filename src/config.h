@@ -80,6 +80,11 @@ static const float RANGE_STEPS_KM[] = {10.0f, 20.0f, 30.0f, 50.0f, 100.0f};
 #define POLL_INTERVAL_BATTERY_MS 15000      // slower polling when running on battery
 #define MOTION_INTERP       1              // 1 = glyphs glide between polls; 0 = snap to new pos
 
+// How long adsb_task leaves the radio alone once somebody has opened the WiFi list with the
+// Orb off its network, and how long a scan the radio refuses goes on being asked for.
+#define WIFI_HOLD_MS        180000UL
+#define WIFI_SCAN_WANT_MS   8000UL
+
 // A contact is kept on the table (and on the scope) for as long as it is this old or
 // younger, dimming continuously between the first two numbers, held at its dimmest from
 // the second to the third, then dropped. This is what lets one missed poll (routine ADS-B
