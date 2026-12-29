@@ -290,10 +290,12 @@ static void play_cue(int cue) {
         // Sustained, like a chime off the card. This was missed: the flash chimes went
         // straight to play_pcm and an aircraft beep could truncate Westminster just as easily.
         s_sustained = true;
+        s_trimGain = s_chimePct / 100.0f;           // its own level, as in play_file; not the last tick's
         play_pcm(CHIMES[idx].pcm, CHIMES[idx].bytes);
         s_sustained = false;
     } else if (cue == 4) {                          // preview: a specific chime, for the picker UI
         const int idx = constrain(s_previewIdx, 0, CHIME_COUNT - 1);
+        s_trimGain = 1.0f;                          // exempt, as in play_file
         play_pcm(CHIMES[idx].pcm, CHIMES[idx].bytes);
     } else if (cue == 8 || cue == 9) {              // streamed from the card, never preloaded
         play_file(s_filePath, cue == 8);
